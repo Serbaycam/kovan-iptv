@@ -1,0 +1,9 @@
+/target/
+/.toolchain/
+/data/
+/kovan-iptv
+/kovan-iptv.desktop
+*.db
+*.db-shm
+*.db-wal
+.DS_Store

@@ -1,0 +1,42 @@
+[package]
+name = "kovan-iptv"
+version = "1.0.0"
+edition = "2021"
+description = "Kovan IPTV — Native Rust Xtream Codes Desktop Player"
+
+[lib]
+name = "kovan_iptv"
+path = "src/lib.rs"
+
+[[bin]]
+name = "kovan-iptv"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["glow", "wayland", "x11", "default_fonts"] }
+egui = "0.31"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "gif"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "process", "io-util", "net", "fs"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "gzip", "stream", "rustls-tls-webpki-roots-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "logging", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+cpal = "0.15"
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+url = "2"
+sha2 = "0.10"
+hex = "0.4"
+directories = "5"
+anyhow = "1"
+thiserror = "2"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+libc = "0.2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
