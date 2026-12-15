@@ -1,0 +1,6 @@
+-keep class androidx.media3.** { *; }
+-keep class org.jellyfin.media3.** { *; }
+-dontwarn androidx.media3.**
+-dontwarn org.jellyfin.media3.**
+-dontwarn okhttp3.**
+-dontwarn okio.**

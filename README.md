@@ -127,3 +127,26 @@ Bu projeyi genişletmek, mimari kararları ve sahada çözülen gerçek Xtream/G
 
 - **[Mimari ve Geliştirici Rehberi](docs/MIMARI_VE_GELISTIRICI_REHBERI.md):** Modül haritası, GPU `NV12` shader ve A/V senkronizasyon matematiği, performans ölçümleri, XUI.ONE/Xtream JSON tuzakları, veritabanı şeması ve yeni özellik ekleme tarifleri (altyazı, XMLTV EPG, DVR kayıt, M3U modu, çoklu ekran).
 - **[AGENTS.md](AGENTS.md):** Gelecekteki geliştiriciler ve yapay zeka kodlama oturumları için mimari değişmezler (invariants), yasaklı kalıplar ve doğrulama kuralları.
+
+---
+
+## Android Uygulaması (`android/`)
+
+Kovan IPTV'nin Linux masaüstü uygulamasından tamamen bağımsız, yerel **Kotlin + Jetpack Compose (Material 3) + AndroidX Media3 ExoPlayer** ile geliştirilmiş 64-bit (`arm64-v8a`) Android istemcisi `android/` klasöründe yer alır (Android 8.0+ / API 26–35).
+
+### Android Özellikleri
+- **Donanım Video + FFmpeg Ses Motoru:** Android `MediaCodec` donanım video çözücü ile **Jellyfin `media3-ffmpeg-decoder` (`libffmpegJNI.so`)** entegrasyonu sayesinde MKV film ve dizilerdeki **DTS, DTS-HD MA, AC3, EAC3, TrueHD** ses izleri telefonda sessiz kalmadan oynatılır.
+- **Sıfır-OOM Akışlı JSON Ayrıştırıcı:** 70.000+ film ve 6.000+ dizi içeren 24 MB+ Xtream JSON yanıtları tek seferde belleğe yüklenmeden akışla okunup yerel SQLite WAL veritabanına kaydedilir.
+- **Mobil Oynatıcı Kontrolleri:** Sol kenar yukarı/aşağı parlaklık, sağ kenar ses, çift dokunuşla ±10s sarma, ekran kilidi, yatay/dikey döndürme, Android **Resim İçinde Resim (PiP)**, ses/altyazı izi seçimi, canlı kanal zapping, sonraki bölüm ve harici oynatıcıya aktarım.
+- **Tam Özellik Eşitliği:** Tek seferde Xtream/M3U giriş, çoklu hesap, Canlı TV + Base64 EPG + Arşiv (`Catch-up`), Filmler, Diziler (`✓ İZLENDİ` rozeti ve 5 saniyede bir otomatik konum kaydı), Favoriler ve İzleme Geçmişi.
+
+### Android APK Derleme & Telefona Kurulum
+```bash
+# Birim testleri + imzalı arm64-v8a Release APK derleme (JDK 21 + Android SDK 35)
+cd android
+gradle testDebugUnitTest assembleRelease
+
+# USB Hata Ayıklama açıksa doğrudan telefona yükleme:
+adb install -r app/build/outputs/apk/release/app-release.apk
+```
+Üretilen APK dosyası ayrıca USB/Quick Share/Drive ile telefona aktarılıp doğrudan dosya yöneticisinden dokunarak kurulabilir (*Bilinmeyen uygulamalara izin ver* onayından sonra).
