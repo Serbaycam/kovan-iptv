@@ -10,12 +10,18 @@ use crate::player::{
     PlayerSnapshot,
 };
 use crate::ui::gl_video::GlVideoRenderer;
+use crate::ui::layout::{
+    self, draw_compact_channel_card_at, draw_continue_card_at, draw_poster_card_at,
+    poster_card_height, show_static_card_grid, show_virtual_card_grid, PosterCardData,
+    CARD_GRID_GAP, COMPACT_CHANNEL_CARD_H, COMPACT_CHANNEL_CARD_TARGET_W, CONTINUE_CARD_H,
+    CONTINUE_CARD_TARGET_W, HOME_POSTER_CARD_TARGET_W, POSTER_CARD_TARGET_W,
+};
 use crate::ui::login::{show_login_screen, LoginAction, LoginFormState};
 use crate::ui::player_view::{show_mini_player, show_video_viewport, PlayerAction, PlayerUiState};
 use crate::ui::theme;
 use crate::util::{
-    format_duration, format_unix_date, format_unix_datetime, format_unix_hm, normalize_search_text,
-    normalize_server_url, resolve_data_dir,
+    detect_quality_badge, extract_year, format_duration, format_unix_date, format_unix_datetime,
+    format_unix_hm, normalize_search_text, normalize_server_url, resolve_data_dir,
 };
 use crate::xtream::{SyncProgress, XtreamClient};
 use egui::{Color32, CornerRadius, RichText, Sense, Stroke, Vec2};
@@ -134,6 +140,10 @@ pub struct KovanApp {
     cached_vod_key: FilterCacheKey,
     cached_series_indices: Vec<usize>,
     cached_series_key: FilterCacheKey,
+    cached_home_vod_indices: Vec<usize>,
+    cached_home_series_indices: Vec<usize>,
+    cached_home_key: (u64, bool),
+    last_rendered_cards: Vec<(egui::Rect, egui::Rect)>,
     favorite_set: HashSet<(ContentKind, i64)>,
     favorites_list: Vec<FavoriteEntry>,
     continue_watching: Vec<WatchHistoryEntry>,
@@ -196,10 +206,20 @@ pub struct KovanApp {
 
 impl KovanApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        theme::configure_fonts_and_theme(&cc.egui_ctx);
+        Self::new_with_data_dir(&cc.egui_ctx, cc.gl.as_ref(), resolve_data_dir())
+    }
+
+    pub fn new_with_data_dir(
+        ctx: &egui::Context,
+        gl: Option<&Arc<eframe::glow::Context>>,
+        data_dir: std::path::PathBuf,
+    ) -> Self {
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        theme::configure_fonts_and_theme(ctx);
 
         let runtime = Runtime::new().expect("Tokio çalışma zamanı başlatılamadı");
-        let data_dir = resolve_data_dir();
+        let _ = std::fs::create_dir_all(&data_dir);
         let db = Database::open_at(data_dir.join("iptv.db")).expect("SQLite veritabanı açılamadı");
         let settings = db.load_settings().unwrap_or_default();
         let image_cache = ImageCache::new(
@@ -209,18 +229,15 @@ impl KovanApp {
         );
 
         let mut player = MediaPlayer::new(settings.volume, settings.muted);
-        player.set_repaint_ctx(cc.egui_ctx.clone());
+        player.set_repaint_ctx(ctx.clone());
 
-        let gl_video = cc
-            .gl
-            .as_ref()
-            .and_then(|gl| match GlVideoRenderer::new(gl) {
-                Ok(r) => Some(Arc::new(Mutex::new(r))),
-                Err(e) => {
-                    tracing::warn!("OpenGL NV12 video shader başlatılamadı: {e}");
-                    None
-                }
-            });
+        let gl_video = gl.and_then(|gl| match GlVideoRenderer::new(gl) {
+            Ok(r) => Some(Arc::new(Mutex::new(r))),
+            Err(e) => {
+                tracing::warn!("OpenGL NV12 video shader başlatılamadı: {e}");
+                None
+            }
+        });
 
         let (bg_tx, bg_rx) = mpsc::unbounded_channel();
         let saved_accounts = db.list_accounts().unwrap_or_default();
@@ -249,6 +266,10 @@ impl KovanApp {
             cached_vod_key: FilterCacheKey::default(),
             cached_series_indices: Vec::new(),
             cached_series_key: FilterCacheKey::default(),
+            cached_home_vod_indices: Vec::new(),
+            cached_home_series_indices: Vec::new(),
+            cached_home_key: (0, false),
+            last_rendered_cards: Vec::new(),
             favorite_set: HashSet::new(),
             favorites_list: Vec::new(),
             continue_watching: Vec::new(),
@@ -297,10 +318,166 @@ impl KovanApp {
 
         // Instant Auto-Login from SQLite cache (<50ms!)
         if let Some(acc) = active_account {
-            app.activate_loaded_account(acc, &cc.egui_ctx);
+            app.activate_loaded_account(acc, ctx);
         }
 
         app
+    }
+
+    /// Returns `(card_rect, parent_clip_rect)` recorded for every content card rendered in the last frame.
+    pub fn last_rendered_card_bounds(&self) -> &[(egui::Rect, egui::Rect)] {
+        &self.last_rendered_cards
+    }
+
+    pub fn active_tab(&self) -> NavTab {
+        self.active_tab
+    }
+
+    pub fn set_active_tab(&mut self, tab: NavTab) {
+        self.active_tab = tab;
+    }
+
+    pub fn global_search_mut(&mut self) -> &mut String {
+        &mut self.global_search
+    }
+
+    pub fn live_channel_search_mut(&mut self) -> &mut String {
+        &mut self.live_channel_search
+    }
+
+    pub fn set_vod_sort(&mut self, sort: SortOrder) {
+        self.vod_sort = sort;
+    }
+
+    pub fn set_series_sort(&mut self, sort: SortOrder) {
+        self.series_sort = sort;
+    }
+
+    pub fn set_selected_live_cat(&mut self, cat: impl Into<String>) {
+        self.selected_live_cat = cat.into();
+    }
+
+    pub fn set_selected_vod_cat(&mut self, cat: impl Into<String>) {
+        self.selected_vod_cat = cat.into();
+    }
+
+    pub fn set_selected_series_cat(&mut self, cat: impl Into<String>) {
+        self.selected_series_cat = cat.into();
+    }
+
+    pub fn set_hide_adult(&mut self, hide: bool) {
+        self.settings.hide_adult = hide;
+        let _ = self.db.save_settings(&self.settings);
+    }
+
+    pub fn set_auto_resume(&mut self, auto_resume: bool) {
+        self.settings.auto_resume = auto_resume;
+        let _ = self.db.save_settings(&self.settings);
+    }
+
+    pub fn settings(&self) -> &AppSettings {
+        &self.settings
+    }
+
+    pub fn has_open_vod_modal(&self) -> bool {
+        self.open_vod_modal.is_some()
+    }
+
+    pub fn has_open_series_modal(&self) -> bool {
+        self.open_series_modal.is_some()
+    }
+
+    pub fn is_login_visible(&self) -> bool {
+        self.active_account.is_none() || self.show_add_account
+    }
+
+    pub fn active_account(&self) -> Option<&Account> {
+        self.active_account.as_ref()
+    }
+
+    pub fn database(&self) -> &Database {
+        &self.db
+    }
+
+    /// Seeds an account and catalog synchronously for deterministic headless UI testing.
+    pub fn seed_account_and_catalog_for_test(
+        &mut self,
+        account: Account,
+        catalog: CatalogSnapshot,
+    ) -> Account {
+        let saved = self
+            .db
+            .upsert_account(&account, true)
+            .expect("test account upsert failed");
+        let synced_at = self
+            .db
+            .replace_catalog(saved.id, &catalog)
+            .expect("test catalog insert failed");
+        let mut final_acc = saved;
+        final_acc.last_sync_at = Some(synced_at);
+        self.active_account = Some(final_acc.clone());
+        self.show_add_account = false;
+        self.catalog = catalog;
+        self.catalog_version = self.catalog_version.wrapping_add(1);
+        self.reload_user_collections();
+        final_acc
+    }
+
+    pub fn open_vod_modal_for_test(&mut self, vod: VodStream, details: Option<VodDetails>) {
+        self.open_vod_modal = Some(vod);
+        self.open_vod_details = details;
+        self.loading_vod_details = false;
+    }
+
+    pub fn open_series_modal_for_test(
+        &mut self,
+        series: SeriesItem,
+        details: Option<SeriesDetails>,
+    ) {
+        if let Some(acc) = &self.active_account {
+            self.series_episode_progress = self
+                .db
+                .episode_progress_map(acc.id, series.series_id)
+                .unwrap_or_default();
+        }
+        if let Some(d) = &details {
+            self.selected_season = d.episodes_by_season.keys().next().copied().unwrap_or(1);
+        }
+        self.open_series_modal = Some(series);
+        self.open_series_details = details;
+        self.loading_series_details = false;
+    }
+
+    pub fn set_epg_for_test(&mut self, stream_id: i64, entries: Vec<EpgEntry>) {
+        self.active_channel_id = Some(stream_id);
+        self.epg_stream_id = Some(stream_id);
+        self.current_epg = entries;
+    }
+
+    pub fn reload_collections_for_test(&mut self) {
+        self.reload_user_collections();
+    }
+
+    pub fn set_player_stage_flags_for_test(&mut self, fullscreen: bool, full_stage: bool) {
+        self.player_fullscreen = fullscreen;
+        self.player_full_stage = full_stage;
+    }
+
+    pub fn is_player_fullscreen(&self) -> bool {
+        self.player_fullscreen
+    }
+
+    pub fn is_player_full_stage(&self) -> bool {
+        self.player_full_stage
+    }
+
+    pub fn is_mini_player_active(&self) -> bool {
+        self.mini_player_active
+    }
+
+    pub fn filtered_live_count_for_test(&mut self) -> usize {
+        self.refresh_live_indices();
+        self.cached_live_indices.len()
     }
 
     fn activate_loaded_account(&mut self, account: Account, ctx: &egui::Context) {
@@ -1464,6 +1641,44 @@ impl KovanApp {
     }
 
     fn handle_keyboard_shortcuts(&mut self, ctx: &egui::Context) {
+        // Handle Escape first even if a search field currently has keyboard focus
+        let esc_pressed = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        if esc_pressed {
+            if ctx.wants_keyboard_input() {
+                ctx.memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
+                return;
+            }
+            if self.player_ui.show_track_menu {
+                self.player_ui.show_track_menu = false;
+                return;
+            }
+            if self.player_ui.show_fullscreen_channels {
+                self.player_ui.show_fullscreen_channels = false;
+                return;
+            }
+            if self.open_vod_modal.is_some() {
+                self.open_vod_modal = None;
+                return;
+            }
+            if self.open_series_modal.is_some() {
+                self.open_series_modal = None;
+                return;
+            }
+            if self.player_fullscreen {
+                self.handle_player_action(PlayerAction::ToggleFullscreen, ctx);
+                return;
+            }
+            if self.player_full_stage {
+                self.handle_player_action(PlayerAction::ToggleMiniPlayer, ctx);
+                return;
+            }
+            return;
+        }
+
         if ctx.wants_keyboard_input() {
             return;
         }
@@ -1471,18 +1686,6 @@ impl KovanApp {
         let has_active_stream = snap.request.is_some();
 
         let action = ctx.input(|i| {
-            if i.key_pressed(egui::Key::Escape) {
-                if self.player_fullscreen {
-                    return Some(PlayerAction::ToggleFullscreen);
-                }
-                if self.open_vod_modal.is_some() {
-                    self.open_vod_modal = None;
-                }
-                if self.open_series_modal.is_some() {
-                    self.open_series_modal = None;
-                }
-                return None;
-            }
             if (i.modifiers.ctrl && i.key_pressed(egui::Key::F)) || i.key_pressed(egui::Key::Slash)
             {
                 self.focus_search_requested = true;
@@ -1534,24 +1737,80 @@ impl KovanApp {
         }
     }
 
+    fn refresh_home_indices(&mut self) {
+        let key = (self.catalog_version, self.settings.hide_adult);
+        if self.cached_home_key == key {
+            return;
+        }
+        const HOME_CAP: usize = 24;
+
+        let mut vod_top: Vec<(i64, usize)> = Vec::with_capacity(HOME_CAP + 1);
+        for (idx, v) in self.catalog.vod_streams.iter().enumerate() {
+            if self.settings.hide_adult && v.is_adult {
+                continue;
+            }
+            if vod_top.len() < HOME_CAP {
+                vod_top.push((v.added, idx));
+                if vod_top.len() == HOME_CAP {
+                    vod_top.sort_by_key(|&(added, _)| std::cmp::Reverse(added));
+                }
+            } else if v.added > vod_top[HOME_CAP - 1].0 {
+                let pos = vod_top
+                    .binary_search_by(|&(added, _)| added.cmp(&v.added).reverse())
+                    .unwrap_or_else(|e| e);
+                vod_top.insert(pos, (v.added, idx));
+                vod_top.pop();
+            }
+        }
+        if vod_top.len() < HOME_CAP {
+            vod_top.sort_by_key(|&(added, _)| std::cmp::Reverse(added));
+        }
+        self.cached_home_vod_indices = vod_top.into_iter().map(|(_, i)| i).collect();
+
+        let mut ser_top: Vec<(i64, usize)> = Vec::with_capacity(HOME_CAP + 1);
+        for (idx, s) in self.catalog.series_items.iter().enumerate() {
+            if self.settings.hide_adult && s.is_adult {
+                continue;
+            }
+            if ser_top.len() < HOME_CAP {
+                ser_top.push((s.last_modified, idx));
+                if ser_top.len() == HOME_CAP {
+                    ser_top.sort_by_key(|&(lm, _)| std::cmp::Reverse(lm));
+                }
+            } else if s.last_modified > ser_top[HOME_CAP - 1].0 {
+                let pos = ser_top
+                    .binary_search_by(|&(lm, _)| lm.cmp(&s.last_modified).reverse())
+                    .unwrap_or_else(|e| e);
+                ser_top.insert(pos, (s.last_modified, idx));
+                ser_top.pop();
+            }
+        }
+        if ser_top.len() < HOME_CAP {
+            ser_top.sort_by_key(|&(lm, _)| std::cmp::Reverse(lm));
+        }
+        self.cached_home_series_indices = ser_top.into_iter().map(|(_, i)| i).collect();
+        self.cached_home_key = key;
+    }
+
     fn refresh_live_indices(&mut self) {
-        let raw_q = if !self.live_channel_search.is_empty() {
-            self.live_channel_search.as_str()
-        } else {
-            self.global_search.as_str()
-        };
+        let combined_search = format!("{}\x1f{}", self.global_search, self.live_channel_search);
         let key = FilterCacheKey {
             catalog_ver: self.catalog_version,
             fav_ver: self.favorites_version,
             category: self.selected_live_cat.clone(),
-            search: raw_q.to_string(),
+            search: combined_search,
             hide_adult: self.settings.hide_adult,
             sort_tag: 0,
         };
         if self.cached_live_key == key {
             return;
         }
-        let q = normalize_search_text(raw_q);
+        let q_global = normalize_search_text(&self.global_search);
+        let q_local = normalize_search_text(&self.live_channel_search);
+        let matches_search = |search_key: &str| {
+            (q_global.is_empty() || search_key.contains(&q_global))
+                && (q_local.is_empty() || search_key.contains(&q_local))
+        };
         self.cached_live_indices.clear();
 
         if self.selected_live_cat == "__recent__" {
@@ -1563,8 +1822,7 @@ impl KovanApp {
                     .position(|c| c.stream_id == h.item_id)
                 {
                     let ch = &self.catalog.live_streams[idx];
-                    if (!self.settings.hide_adult || !ch.is_adult)
-                        && (q.is_empty() || ch.search_key.contains(&q))
+                    if (!self.settings.hide_adult || !ch.is_adult) && matches_search(&ch.search_key)
                     {
                         self.cached_live_indices.push(idx);
                     }
@@ -1582,7 +1840,7 @@ impl KovanApp {
                         .contains(&(ContentKind::Live, c.stream_id)),
                     cat_id => c.category_id == cat_id,
                 };
-                if cat_ok && (q.is_empty() || c.search_key.contains(&q)) {
+                if cat_ok && matches_search(&c.search_key) {
                     self.cached_live_indices.push(idx);
                 }
             }
@@ -1711,6 +1969,25 @@ impl KovanApp {
 
 impl eframe::App for KovanApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.update_ui(ctx);
+    }
+
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        self.flush_watch_progress();
+        self.player.stop();
+        if let (Some(gl_ctx), Some(renderer)) = (gl, &self.gl_video) {
+            if let Ok(mut r) = renderer.lock() {
+                r.destroy(gl_ctx);
+            }
+        }
+        let _ = self.db.save_settings(&self.settings);
+    }
+}
+
+impl KovanApp {
+    /// Drives one full frame of the Kovan IPTV UI (called by `eframe::App::update` and headless tests).
+    pub fn update_ui(&mut self, ctx: &egui::Context) {
+        self.last_rendered_cards.clear();
         self.poll_background_events(ctx);
         self.image_cache.poll(ctx);
         self.handle_keyboard_shortcuts(ctx);
@@ -1864,17 +2141,6 @@ impl eframe::App for KovanApp {
         }
 
         self.show_toast_overlay(ctx);
-    }
-
-    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
-        self.flush_watch_progress();
-        self.player.stop();
-        if let (Some(gl_ctx), Some(renderer)) = (gl, &self.gl_video) {
-            if let Ok(mut r) = renderer.lock() {
-                r.destroy(gl_ctx);
-            }
-        }
-        let _ = self.db.save_settings(&self.settings);
     }
 }
 
@@ -2077,8 +2343,8 @@ impl KovanApp {
                     ui.label(RichText::new(page_title).size(18.0).strong());
                     ui.add_space(16.0);
 
-                    // Global search bar
-                    let search_w = (ui.available_width() * 0.48).clamp(200.0, 440.0);
+                    // Global search bar (adapts cleanly on narrow/tiled windows)
+                    let search_w = (ui.available_width() * 0.48).clamp(150.0, 440.0);
                     let search_resp = ui.add(
                         egui::TextEdit::singleline(&mut self.global_search)
                             .desired_width(search_w)
@@ -2096,226 +2362,290 @@ impl KovanApp {
                         self.global_search.clear();
                     }
 
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if self.is_syncing {
-                            theme::paint_progress_bar(
-                                ui,
-                                100.0,
-                                6.0,
-                                self.sync_fraction,
-                                theme::ACCENT_CYAN,
-                            );
-                            ui.label(
-                                RichText::new(&self.sync_status_text)
-                                    .size(12.0)
-                                    .color(theme::ACCENT_CYAN),
-                            );
-                        } else if let Some(acc) = &self.active_account {
-                            if let Some(ts) = acc.last_sync_at {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "Son eşitleme: {}",
-                                        format_unix_datetime(ts)
-                                    ))
-                                    .size(11.5)
-                                    .color(theme::TEXT_MUTED),
+                    let rem_w = ui.available_width();
+                    if rem_w > 90.0 {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if self.is_syncing {
+                                if rem_w > 190.0 {
+                                    theme::paint_progress_bar(
+                                        ui,
+                                        90.0,
+                                        6.0,
+                                        self.sync_fraction,
+                                        theme::ACCENT_CYAN,
+                                    );
+                                }
+                                ui.add(
+                                    egui::Label::new(
+                                        RichText::new(&self.sync_status_text)
+                                            .size(12.0)
+                                            .color(theme::ACCENT_CYAN),
+                                    )
+                                    .truncate(),
                                 );
+                            } else if let Some(acc) = &self.active_account {
+                                if let Some(ts) = acc.last_sync_at {
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(format!(
+                                                "Son eşitleme: {}",
+                                                format_unix_datetime(ts)
+                                            ))
+                                            .size(11.5)
+                                            .color(theme::TEXT_MUTED),
+                                        )
+                                        .truncate(),
+                                    );
+                                }
                             }
-                        }
-                    });
+                        });
+                    }
                 });
             });
     }
 
     fn render_home_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            // Quick Search Results across all content when user types on Home
-            if !self.global_search.trim().is_empty() {
-                self.render_home_global_search(ui, ctx);
-                return;
-            }
+        self.refresh_home_indices();
 
-            // Recent search chips
-            if !self.search_history.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        RichText::new("Son Aramalar:")
-                            .size(12.0)
-                            .color(theme::TEXT_MUTED),
-                    );
-                    let hist = self.search_history.clone();
-                    for q in hist.iter().take(8) {
-                        if ui.small_button(q).clicked() {
-                            self.global_search = q.clone();
-                        }
-                    }
-                });
-                ui.add_space(10.0);
-            }
+        egui::ScrollArea::vertical()
+            .id_salt("home_main_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                // Quick Search Results across all content when user types on Home
+                if !self.global_search.trim().is_empty() {
+                    self.render_home_global_search(ui, ctx);
+                    return;
+                }
 
-            // 1. Continue Watching ("İzlemeye Devam Et")
-            if !self.continue_watching.is_empty() {
-                ui.label(
-                    RichText::new("▶ İzlemeye Devam Et")
-                        .size(18.0)
-                        .strong()
-                        .color(theme::TEXT_PRIMARY),
-                );
-                ui.add_space(8.0);
-                let items = self.continue_watching.clone();
-                egui::ScrollArea::horizontal()
-                    .id_salt("home_continue_watching")
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            for entry in &items {
-                                if self.render_continue_card(ui, ctx, entry) {
-                                    self.resume_from_history(entry, ctx);
-                                }
-                                ui.add_space(8.0);
+                // Recent search chips
+                if !self.search_history.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(
+                            RichText::new("Son Aramalar:")
+                                .size(12.0)
+                                .color(theme::TEXT_MUTED),
+                        );
+                        let hist = self.search_history.clone();
+                        for q in hist.iter().take(8) {
+                            if ui.small_button(q).clicked() {
+                                self.global_search = q.clone();
                             }
-                        });
-                    });
-                ui.add_space(20.0);
-            }
-
-            // 2. Recently Watched Live Channels
-            if !self.recent_live.is_empty() {
-                ui.label(
-                    RichText::new("📺 Son İzlenen Kanallar")
-                        .size(18.0)
-                        .strong()
-                        .color(theme::TEXT_PRIMARY),
-                );
-                ui.add_space(8.0);
-                let recents = self.recent_live.clone();
-                egui::ScrollArea::horizontal()
-                    .id_salt("home_recent_live")
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            for entry in recents.iter().take(12) {
-                                if self.render_compact_channel_card(ui, ctx, entry) {
-                                    self.resume_from_history(entry, ctx);
-                                }
-                                ui.add_space(8.0);
-                            }
-                        });
-                    });
-                ui.add_space(20.0);
-            }
-
-            // 3. Recently Added Movies
-            if !self.catalog.vod_streams.is_empty() {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new("🎬 Son Eklenen Filmler").size(18.0).strong());
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Tüm Filmler →").clicked() {
-                            self.active_tab = NavTab::Movies;
                         }
                     });
-                });
-                ui.add_space(8.0);
-                let top_movies: Vec<VodStream> = self
-                    .catalog
-                    .vod_streams
-                    .iter()
-                    .filter(|v| !self.settings.hide_adult || !v.is_adult)
-                    .take(14)
-                    .cloned()
-                    .collect();
-                egui::ScrollArea::horizontal()
-                    .id_salt("home_recent_movies")
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            for movie in &top_movies {
-                                if self.render_poster_card(
-                                    ui,
-                                    ctx,
-                                    &movie.name,
-                                    &movie.stream_icon,
-                                    movie.quality_badge.as_deref(),
-                                    &movie.rating,
-                                    movie.year.as_deref(),
-                                    148.0,
-                                ) {
-                                    self.open_vod_detail(movie.clone(), ctx);
-                                }
-                                ui.add_space(8.0);
-                            }
-                        });
-                    });
-                ui.add_space(20.0);
-            }
+                    ui.add_space(10.0);
+                }
 
-            // 4. Recently Added Series
-            if !self.catalog.series_items.is_empty() {
-                ui.horizontal(|ui| {
+                // 1. Continue Watching ("İzlemeye Devam Et") — exact-fit grid (0 mid-card clipping)
+                if !self.continue_watching.is_empty() {
                     ui.label(
-                        RichText::new("🍿 Son Güncellenen Diziler")
+                        RichText::new("▶ İzlemeye Devam Et")
                             .size(18.0)
-                            .strong(),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Tüm Diziler →").clicked() {
-                            self.active_tab = NavTab::Series;
-                        }
-                    });
-                });
-                ui.add_space(8.0);
-                let top_series: Vec<SeriesItem> = self
-                    .catalog
-                    .series_items
-                    .iter()
-                    .filter(|s| !self.settings.hide_adult || !s.is_adult)
-                    .take(14)
-                    .cloned()
-                    .collect();
-                egui::ScrollArea::horizontal()
-                    .id_salt("home_recent_series")
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            for ser in &top_series {
-                                if self.render_poster_card(
-                                    ui,
-                                    ctx,
-                                    &ser.name,
-                                    &ser.cover,
-                                    None,
-                                    &ser.rating,
-                                    if ser.release_date.len() >= 4 {
-                                        Some(&ser.release_date[..4])
-                                    } else {
-                                        None
-                                    },
-                                    148.0,
-                                ) {
-                                    self.open_series_detail(ser.clone(), ctx);
-                                }
-                                ui.add_space(8.0);
-                            }
-                        });
-                    });
-            }
-
-            // Empty state helper
-            if self.catalog.live_streams.is_empty()
-                && self.catalog.vod_streams.is_empty()
-                && self.catalog.series_items.is_empty()
-                && !self.is_syncing
-            {
-                ui.add_space(40.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(
-                        RichText::new("Katalog henüz boş.")
-                            .size(18.0)
-                            .color(theme::TEXT_SECONDARY),
+                            .strong()
+                            .color(theme::TEXT_PRIMARY),
                     );
                     ui.add_space(8.0);
-                    if ui.button("🔄 Sunucudan Listeyi Şimdi İndir").clicked() {
-                        self.start_catalog_sync(ctx);
+                    let items = self.continue_watching.clone();
+                    let mut clicked_entry: Option<WatchHistoryEntry> = None;
+                    show_static_card_grid(
+                        ui,
+                        items.len(),
+                        Some(2),
+                        CONTINUE_CARD_TARGET_W,
+                        CARD_GRID_GAP,
+                        CARD_GRID_GAP,
+                        |_| CONTINUE_CARD_H,
+                        |ui, idx, rect| {
+                            let entry = &items[idx];
+                            let id = ui.id().with(("home_cont", entry.kind, entry.item_id, idx));
+                            if draw_continue_card_at(
+                                ui,
+                                ctx,
+                                &mut self.image_cache,
+                                id,
+                                rect,
+                                entry,
+                                Some(&mut self.last_rendered_cards),
+                            ) {
+                                clicked_entry = Some(entry.clone());
+                            }
+                        },
+                    );
+                    if let Some(entry) = clicked_entry {
+                        self.resume_from_history(&entry, ctx);
                     }
-                });
-            }
-        });
+                    ui.add_space(20.0);
+                }
+
+                // 2. Recently Watched Live Channels — exact-fit grid
+                if !self.recent_live.is_empty() {
+                    ui.label(
+                        RichText::new("📺 Son İzlenen Kanallar")
+                            .size(18.0)
+                            .strong()
+                            .color(theme::TEXT_PRIMARY),
+                    );
+                    ui.add_space(8.0);
+                    let recents = self.recent_live.clone();
+                    let count = recents.len().min(12);
+                    let mut clicked_live: Option<WatchHistoryEntry> = None;
+                    show_static_card_grid(
+                        ui,
+                        count,
+                        Some(2),
+                        COMPACT_CHANNEL_CARD_TARGET_W,
+                        CARD_GRID_GAP,
+                        CARD_GRID_GAP,
+                        |_| COMPACT_CHANNEL_CARD_H,
+                        |ui, idx, rect| {
+                            let entry = &recents[idx];
+                            let id = ui.id().with(("home_live", entry.item_id, idx));
+                            if draw_compact_channel_card_at(
+                                ui,
+                                ctx,
+                                &mut self.image_cache,
+                                id,
+                                rect,
+                                entry,
+                                Some(&mut self.last_rendered_cards),
+                            ) {
+                                clicked_live = Some(entry.clone());
+                            }
+                        },
+                    );
+                    if let Some(entry) = clicked_live {
+                        self.resume_from_history(&entry, ctx);
+                    }
+                    ui.add_space(20.0);
+                }
+
+                // 3. Recently Added Movies — cached newest indices, exact-fit 2-row grid
+                if !self.cached_home_vod_indices.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("🎬 Son Eklenen Filmler").size(18.0).strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Tüm Filmler →").clicked() {
+                                self.active_tab = NavTab::Movies;
+                            }
+                        });
+                    });
+                    ui.add_space(8.0);
+                    let count = self.cached_home_vod_indices.len();
+                    let mut clicked_vod: Option<VodStream> = None;
+                    show_static_card_grid(
+                        ui,
+                        count,
+                        Some(2),
+                        HOME_POSTER_CARD_TARGET_W,
+                        CARD_GRID_GAP,
+                        CARD_GRID_GAP,
+                        poster_card_height,
+                        |ui, idx, rect| {
+                            let real_idx = self.cached_home_vod_indices[idx];
+                            let movie = &self.catalog.vod_streams[real_idx];
+                            let data = PosterCardData {
+                                title: &movie.name,
+                                poster_url: &movie.stream_icon,
+                                quality: movie.quality_badge.as_deref(),
+                                rating: &movie.rating,
+                                year: movie.year.as_deref(),
+                            };
+                            let id = ui.id().with(("home_vod", movie.stream_id, idx));
+                            if draw_poster_card_at(
+                                ui,
+                                ctx,
+                                &mut self.image_cache,
+                                id,
+                                rect,
+                                &data,
+                                Some(&mut self.last_rendered_cards),
+                            ) {
+                                clicked_vod = Some(movie.clone());
+                            }
+                        },
+                    );
+                    if let Some(movie) = clicked_vod {
+                        self.open_vod_detail(movie, ctx);
+                    }
+                    ui.add_space(20.0);
+                }
+
+                // 4. Recently Updated Series — cached newest indices, safe UTF-8 year extraction
+                if !self.cached_home_series_indices.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            RichText::new("🍿 Son Güncellenen Diziler")
+                                .size(18.0)
+                                .strong(),
+                        );
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.button("Tüm Diziler →").clicked() {
+                                self.active_tab = NavTab::Series;
+                            }
+                        });
+                    });
+                    ui.add_space(8.0);
+                    let count = self.cached_home_series_indices.len();
+                    let mut clicked_series: Option<SeriesItem> = None;
+                    show_static_card_grid(
+                        ui,
+                        count,
+                        Some(2),
+                        HOME_POSTER_CARD_TARGET_W,
+                        CARD_GRID_GAP,
+                        CARD_GRID_GAP,
+                        poster_card_height,
+                        |ui, idx, rect| {
+                            let real_idx = self.cached_home_series_indices[idx];
+                            let ser = &self.catalog.series_items[real_idx];
+                            let yr =
+                                extract_year(&ser.release_date).or_else(|| extract_year(&ser.name));
+                            let q = detect_quality_badge(&ser.name);
+                            let data = PosterCardData {
+                                title: &ser.name,
+                                poster_url: &ser.cover,
+                                quality: q.as_deref(),
+                                rating: &ser.rating,
+                                year: yr.as_deref(),
+                            };
+                            let id = ui.id().with(("home_ser", ser.series_id, idx));
+                            if draw_poster_card_at(
+                                ui,
+                                ctx,
+                                &mut self.image_cache,
+                                id,
+                                rect,
+                                &data,
+                                Some(&mut self.last_rendered_cards),
+                            ) {
+                                clicked_series = Some(ser.clone());
+                            }
+                        },
+                    );
+                    if let Some(ser) = clicked_series {
+                        self.open_series_detail(ser, ctx);
+                    }
+                }
+
+                // Empty state helper
+                if self.catalog.live_streams.is_empty()
+                    && self.catalog.vod_streams.is_empty()
+                    && self.catalog.series_items.is_empty()
+                    && !self.is_syncing
+                {
+                    ui.add_space(40.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            RichText::new("Katalog henüz boş.")
+                                .size(18.0)
+                                .color(theme::TEXT_SECONDARY),
+                        );
+                        ui.add_space(8.0);
+                        if ui.button("🔄 Sunucudan Listeyi Şimdi İndir").clicked() {
+                            self.start_catalog_sync(ctx);
+                        }
+                    });
+                }
+            });
     }
 
     fn render_home_global_search(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
@@ -2327,29 +2657,38 @@ impl KovanApp {
         );
         ui.add_space(10.0);
 
-        let live_hits: Vec<LiveStream> = self
+        let live_hits: Vec<usize> = self
             .catalog
             .live_streams
             .iter()
-            .filter(|c| (!self.settings.hide_adult || !c.is_adult) && c.search_key.contains(&q))
+            .enumerate()
+            .filter(|(_, c)| {
+                (!self.settings.hide_adult || !c.is_adult) && c.search_key.contains(&q)
+            })
             .take(18)
-            .cloned()
+            .map(|(i, _)| i)
             .collect();
-        let vod_hits: Vec<VodStream> = self
+        let vod_hits: Vec<usize> = self
             .catalog
             .vod_streams
             .iter()
-            .filter(|v| (!self.settings.hide_adult || !v.is_adult) && v.search_key.contains(&q))
-            .take(18)
-            .cloned()
+            .enumerate()
+            .filter(|(_, v)| {
+                (!self.settings.hide_adult || !v.is_adult) && v.search_key.contains(&q)
+            })
+            .take(24)
+            .map(|(i, _)| i)
             .collect();
-        let series_hits: Vec<SeriesItem> = self
+        let series_hits: Vec<usize> = self
             .catalog
             .series_items
             .iter()
-            .filter(|s| (!self.settings.hide_adult || !s.is_adult) && s.search_key.contains(&q))
-            .take(18)
-            .cloned()
+            .enumerate()
+            .filter(|(_, s)| {
+                (!self.settings.hide_adult || !s.is_adult) && s.search_key.contains(&q)
+            })
+            .take(24)
+            .map(|(i, _)| i)
             .collect();
 
         if !live_hits.is_empty() {
@@ -2360,14 +2699,19 @@ impl KovanApp {
                     .color(theme::ACCENT_CYAN),
             );
             ui.add_space(4.0);
+            let mut play_live: Option<LiveStream> = None;
             ui.horizontal_wrapped(|ui| {
-                for ch in &live_hits {
+                for &idx in &live_hits {
+                    let ch = &self.catalog.live_streams[idx];
                     if ui.button(format!("📺 {}", ch.name)).clicked() {
-                        self.active_tab = NavTab::LiveTv;
-                        self.play_live_channel(ch, ctx);
+                        play_live = Some(ch.clone());
                     }
                 }
             });
+            if let Some(ch) = play_live {
+                self.active_tab = NavTab::LiveTv;
+                self.play_live_channel(&ch, ctx);
+            }
             ui.add_space(14.0);
         }
 
@@ -2379,22 +2723,41 @@ impl KovanApp {
                     .color(theme::ACCENT_AMBER),
             );
             ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                for m in &vod_hits {
-                    if self.render_poster_card(
+            let mut open_vod: Option<VodStream> = None;
+            show_static_card_grid(
+                ui,
+                vod_hits.len(),
+                None,
+                HOME_POSTER_CARD_TARGET_W,
+                CARD_GRID_GAP,
+                CARD_GRID_GAP,
+                poster_card_height,
+                |ui, i, rect| {
+                    let m = &self.catalog.vod_streams[vod_hits[i]];
+                    let data = PosterCardData {
+                        title: &m.name,
+                        poster_url: &m.stream_icon,
+                        quality: m.quality_badge.as_deref(),
+                        rating: &m.rating,
+                        year: m.year.as_deref(),
+                    };
+                    let id = ui.id().with(("search_vod", m.stream_id, i));
+                    if draw_poster_card_at(
                         ui,
                         ctx,
-                        &m.name,
-                        &m.stream_icon,
-                        m.quality_badge.as_deref(),
-                        &m.rating,
-                        m.year.as_deref(),
-                        140.0,
+                        &mut self.image_cache,
+                        id,
+                        rect,
+                        &data,
+                        Some(&mut self.last_rendered_cards),
                     ) {
-                        self.open_vod_detail(m.clone(), ctx);
+                        open_vod = Some(m.clone());
                     }
-                }
-            });
+                },
+            );
+            if let Some(m) = open_vod {
+                self.open_vod_detail(m, ctx);
+            }
             ui.add_space(14.0);
         }
 
@@ -2406,15 +2769,43 @@ impl KovanApp {
                     .color(theme::ACCENT_PURPLE),
             );
             ui.add_space(6.0);
-            ui.horizontal_wrapped(|ui| {
-                for s in &series_hits {
-                    if self.render_poster_card(
-                        ui, ctx, &s.name, &s.cover, None, &s.rating, None, 140.0,
+            let mut open_ser: Option<SeriesItem> = None;
+            show_static_card_grid(
+                ui,
+                series_hits.len(),
+                None,
+                HOME_POSTER_CARD_TARGET_W,
+                CARD_GRID_GAP,
+                CARD_GRID_GAP,
+                poster_card_height,
+                |ui, i, rect| {
+                    let s = &self.catalog.series_items[series_hits[i]];
+                    let yr = extract_year(&s.release_date).or_else(|| extract_year(&s.name));
+                    let q = detect_quality_badge(&s.name);
+                    let data = PosterCardData {
+                        title: &s.name,
+                        poster_url: &s.cover,
+                        quality: q.as_deref(),
+                        rating: &s.rating,
+                        year: yr.as_deref(),
+                    };
+                    let id = ui.id().with(("search_ser", s.series_id, i));
+                    if draw_poster_card_at(
+                        ui,
+                        ctx,
+                        &mut self.image_cache,
+                        id,
+                        rect,
+                        &data,
+                        Some(&mut self.last_rendered_cards),
                     ) {
-                        self.open_series_detail(s.clone(), ctx);
+                        open_ser = Some(s.clone());
                     }
-                }
-            });
+                },
+            );
+            if let Some(s) = open_ser {
+                self.open_series_detail(s, ctx);
+            }
         }
 
         if live_hits.is_empty() && vod_hits.is_empty() && series_hits.is_empty() {
@@ -2432,8 +2823,9 @@ impl KovanApp {
     ) {
         let total_w = ui.available_width();
         let total_h = ui.available_height();
-        let cat_w = 210.0_f32.min(total_w * 0.22);
-        let list_w = 310.0_f32.min(total_w * 0.32);
+        let cat_w = (total_w * 0.21).clamp(135.0, 210.0);
+        let list_w = (total_w * 0.30).clamp(190.0, 310.0);
+        let pane_inner_h = (total_h - 22.0).max(80.0);
 
         ui.horizontal_top(|ui| {
             // Pane 1: Live Categories
@@ -2443,8 +2835,8 @@ impl KovanApp {
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
-                    ui.set_width(cat_w);
-                    ui.set_height(total_h - 10.0);
+                    ui.set_width((cat_w - 22.0).max(100.0));
+                    ui.set_height(pane_inner_h);
                     ui.vertical(|ui| {
                         ui.label(RichText::new("Kategoriler").strong().size(14.0));
                         ui.add_space(4.0);
@@ -2458,6 +2850,7 @@ impl KovanApp {
 
                         egui::ScrollArea::vertical()
                             .id_salt("live_cats_scroll")
+                            .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 if ui
                                     .selectable_label(
@@ -2514,7 +2907,7 @@ impl KovanApp {
 
             ui.add_space(8.0);
 
-            // Pane 2: Virtualized Channel List (zero-clone cached index view)
+            // Pane 2: Virtualized Channel List (zero-clone cached index view, exact fixed row height)
             self.refresh_live_indices();
             let filtered_len = self.cached_live_indices.len();
             let mut play_ch: Option<LiveStream> = None;
@@ -2526,8 +2919,8 @@ impl KovanApp {
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
-                    ui.set_width(list_w);
-                    ui.set_height(total_h - 10.0);
+                    ui.set_width((list_w - 22.0).max(140.0));
+                    ui.set_height(pane_inner_h);
                     ui.vertical(|ui| {
                         ui.horizontal(|ui| {
                             ui.label(
@@ -2546,8 +2939,35 @@ impl KovanApp {
 
                         egui::ScrollArea::vertical()
                             .id_salt("live_channels_scroll")
-                            .show_rows(ui, 46.0, filtered_len, |ui, range| {
-                                for row_i in range {
+                            .auto_shrink([false, false])
+                            .show_viewport(ui, |ui, viewport| {
+                                let row_h = 48.0_f32;
+                                let gap_y = 6.0_f32;
+                                let pitch = row_h + gap_y;
+                                let total_rows_h = (filtered_len as f32 * pitch - gap_y).max(0.0);
+                                let avail_w = ui.max_rect().width().max(1.0);
+                                let row_w = (avail_w - layout::SCROLLBAR_SAFE_GUTTER).max(1.0);
+                                ui.set_width(avail_w);
+                                ui.set_height(total_rows_h);
+
+                                if filtered_len == 0 {
+                                    ui.add_space(8.0);
+                                    ui.label(
+                                        RichText::new("Kanal bulunamadı.")
+                                            .size(12.5)
+                                            .color(theme::TEXT_SECONDARY),
+                                    );
+                                    return;
+                                }
+
+                                let first = ((viewport.min.y / pitch).floor().max(0.0) as usize)
+                                    .min(filtered_len);
+                                let last = (((viewport.max.y / pitch).ceil().max(0.0) as usize)
+                                    + 1)
+                                .min(filtered_len);
+                                let origin = ui.max_rect().min;
+
+                                for row_i in first..last {
                                     let ch =
                                         &self.catalog.live_streams[self.cached_live_indices[row_i]];
                                     let is_active = self.active_channel_id == Some(ch.stream_id);
@@ -2555,8 +2975,46 @@ impl KovanApp {
                                         .favorite_set
                                         .contains(&(ContentKind::Live, ch.stream_id));
 
+                                    let row_rect = egui::Rect::from_min_size(
+                                        egui::Pos2::new(origin.x, origin.y + row_i as f32 * pitch),
+                                        Vec2::new(row_w, row_h),
+                                    );
+
+                                    // Reserve 32px on the right exclusively for the favorite star button
+                                    let star_rect = egui::Rect::from_min_size(
+                                        egui::Pos2::new(
+                                            (row_rect.max.x - 32.0).max(row_rect.min.x),
+                                            row_rect.min.y + 8.0,
+                                        ),
+                                        Vec2::new(28.0, row_h - 16.0),
+                                    );
+                                    let click_rect = egui::Rect::from_min_max(
+                                        row_rect.min,
+                                        egui::Pos2::new(
+                                            star_rect.min.x.max(row_rect.min.x + 1.0),
+                                            row_rect.max.y,
+                                        ),
+                                    );
+
+                                    let star_resp = ui.interact(
+                                        star_rect,
+                                        ui.id().with(("live_fav", ch.stream_id, row_i)),
+                                        Sense::click(),
+                                    );
+                                    let mut row_resp = ui.interact(
+                                        click_rect,
+                                        ui.id().with(("live_row", ch.stream_id, row_i)),
+                                        Sense::click(),
+                                    );
+                                    if row_resp.hovered() || star_resp.hovered() {
+                                        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+
+                                    let painter = ui.painter_at(row_rect);
                                     let bg = if is_active {
                                         Color32::from_rgba_unmultiplied(56, 189, 248, 40)
+                                    } else if row_resp.hovered() {
+                                        theme::BG_HOVER
                                     } else {
                                         theme::BG_SURFACE
                                     };
@@ -2565,101 +3023,129 @@ impl KovanApp {
                                     } else {
                                         Stroke::new(1.0_f32, theme::BORDER_SUBTLE)
                                     };
+                                    painter.rect_filled(row_rect, CornerRadius::same(8), bg);
+                                    painter.rect_stroke(
+                                        row_rect,
+                                        CornerRadius::same(8),
+                                        stroke,
+                                        egui::StrokeKind::Inside,
+                                    );
 
-                                    let row_resp = egui::Frame::new()
-                                        .fill(bg)
-                                        .stroke(stroke)
-                                        .corner_radius(CornerRadius::same(8))
-                                        .inner_margin(egui::Margin::symmetric(8, 5))
-                                        .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
-                                            ui.horizontal(|ui| {
-                                                // Channel Logo
-                                                let (lrect, _) = ui.allocate_exact_size(
-                                                    Vec2::new(34.0, 34.0),
-                                                    Sense::hover(),
-                                                );
-                                                if let Some(tid) = self.image_cache.get_or_request(
-                                                    ctx,
-                                                    &ch.stream_icon,
-                                                    ImageKind::Logo,
-                                                ) {
-                                                    ui.painter().image(
-                                                        tid,
-                                                        lrect,
-                                                        egui::Rect::from_min_max(
-                                                            egui::Pos2::ZERO,
-                                                            egui::Pos2::new(1.0, 1.0),
-                                                        ),
-                                                        Color32::WHITE,
-                                                    );
-                                                } else {
-                                                    theme::paint_monogram(ui, lrect, &ch.name, 6.0);
-                                                }
+                                    // Logo
+                                    let lrect = egui::Rect::from_min_size(
+                                        egui::Pos2::new(row_rect.min.x + 7.0, row_rect.min.y + 7.0),
+                                        Vec2::new(34.0, 34.0),
+                                    );
+                                    if let Some(tid) = self.image_cache.get_or_request(
+                                        ctx,
+                                        &ch.stream_icon,
+                                        ImageKind::Logo,
+                                    ) {
+                                        painter.image(
+                                            tid,
+                                            lrect,
+                                            egui::Rect::from_min_max(
+                                                egui::Pos2::ZERO,
+                                                egui::Pos2::new(1.0, 1.0),
+                                            ),
+                                            Color32::WHITE,
+                                        );
+                                    } else {
+                                        theme::paint_monogram_at(&painter, lrect, &ch.name, 6.0);
+                                    }
 
-                                                ui.vertical(|ui| {
-                                                    ui.label(
-                                                        RichText::new(&ch.name)
-                                                            .size(13.0)
-                                                            .strong()
-                                                            .color(if is_active {
-                                                                theme::ACCENT_CYAN
-                                                            } else {
-                                                                theme::TEXT_PRIMARY
-                                                            }),
-                                                    );
-                                                    ui.horizontal(|ui| {
-                                                        if let Some(b) = &ch.quality_badge {
-                                                            let (bg_c, fg_c) =
-                                                                theme::quality_badge_color(b);
-                                                            theme::badge(ui, b, bg_c, fg_c);
-                                                        }
-                                                        if ch.tv_archive {
-                                                            theme::badge(
-                                                                ui,
-                                                                "ARŞİV",
-                                                                Color32::from_rgb(30, 58, 138),
-                                                                theme::ACCENT_CYAN,
-                                                            );
-                                                        }
-                                                    });
-                                                });
+                                    // Truncated Channel Name
+                                    let text_x = lrect.max.x + 8.0;
+                                    let text_w = (star_rect.min.x - text_x - 4.0).max(24.0);
+                                    let name_col = if is_active {
+                                        theme::ACCENT_CYAN
+                                    } else {
+                                        theme::TEXT_PRIMARY
+                                    };
+                                    let (name_galley, truncated) =
+                                        theme::layout_single_line_truncated(
+                                            &painter,
+                                            &ch.name,
+                                            egui::FontId::proportional(13.0),
+                                            name_col,
+                                            text_w,
+                                        );
+                                    painter.galley(
+                                        egui::Pos2::new(text_x, row_rect.min.y + 6.0),
+                                        name_galley,
+                                        name_col,
+                                    );
 
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        let star =
-                                                            if is_fav { "★" } else { "☆" };
-                                                        let star_col = if is_fav {
-                                                            theme::ACCENT_AMBER
-                                                        } else {
-                                                            theme::TEXT_MUTED
-                                                        };
-                                                        if ui
-                                                            .add(
-                                                                egui::Button::new(
-                                                                    RichText::new(star)
-                                                                        .color(star_col),
-                                                                )
-                                                                .frame(false),
-                                                            )
-                                                            .clicked()
-                                                        {
-                                                            fav_toggle_ch = Some(ch.clone());
-                                                        }
-                                                    },
-                                                );
-                                            });
-                                        })
-                                        .response
-                                        .interact(Sense::click());
+                                    // Quality & Archive pills underneath
+                                    let mut badge_x = text_x;
+                                    let badge_y = row_rect.min.y + 26.0;
+                                    if let Some(b) = &ch.quality_badge {
+                                        let (bg_c, fg_c) = theme::quality_badge_color(b);
+                                        let font = egui::FontId::proportional(10.0);
+                                        let tw = painter
+                                            .layout_no_wrap(b.clone(), font.clone(), fg_c)
+                                            .size()
+                                            .x;
+                                        let bw = (tw + 10.0).min(text_w);
+                                        let brect = egui::Rect::from_min_size(
+                                            egui::Pos2::new(badge_x, badge_y),
+                                            Vec2::new(bw, 16.0),
+                                        );
+                                        painter.rect_filled(brect, CornerRadius::same(4), bg_c);
+                                        painter.text(
+                                            brect.center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            b,
+                                            font,
+                                            fg_c,
+                                        );
+                                        badge_x = brect.max.x + 5.0;
+                                    }
+                                    if ch.tv_archive && badge_x + 42.0 <= star_rect.min.x {
+                                        let brect = egui::Rect::from_min_size(
+                                            egui::Pos2::new(badge_x, badge_y),
+                                            Vec2::new(40.0, 16.0),
+                                        );
+                                        painter.rect_filled(
+                                            brect,
+                                            CornerRadius::same(4),
+                                            Color32::from_rgb(30, 58, 138),
+                                        );
+                                        painter.text(
+                                            brect.center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            "ARŞİV",
+                                            egui::FontId::proportional(9.5),
+                                            theme::ACCENT_CYAN,
+                                        );
+                                    }
 
-                                    if row_resp.clicked() {
+                                    // Favorite star
+                                    let star = if is_fav { "★" } else { "☆" };
+                                    let star_col = if is_fav {
+                                        theme::ACCENT_AMBER
+                                    } else if star_resp.hovered() {
+                                        theme::TEXT_PRIMARY
+                                    } else {
+                                        theme::TEXT_MUTED
+                                    };
+                                    painter.text(
+                                        star_rect.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        star,
+                                        egui::FontId::proportional(16.0),
+                                        star_col,
+                                    );
+
+                                    if truncated {
+                                        row_resp = row_resp.on_hover_text(&ch.name);
+                                    }
+
+                                    if star_resp.clicked() {
+                                        fav_toggle_ch = Some(ch.clone());
+                                    } else if row_resp.clicked() {
                                         play_ch = Some(ch.clone());
                                     }
-                                    ui.add_space(4.0);
                                 }
                             });
                     });
@@ -2681,9 +3167,9 @@ impl KovanApp {
 
             ui.add_space(8.0);
 
-            // Pane 3: Embedded Live Video Player + EPG Program Guide
-            let right_w = ui.available_width();
-            let video_h = ((total_h - 10.0) * 0.62).clamp(240.0, 520.0);
+            // Pane 3: Embedded Live Video Player + EPG Program Guide (exact non-overflowing sizes)
+            let right_w = ui.available_width().max(120.0);
+            let video_h = ((total_h - 10.0) * 0.60).clamp(200.0, 520.0);
             let mut p_action = PlayerAction::None;
             let mut play_archive: Option<(LiveStream, EpgEntry)> = None;
 
@@ -2694,7 +3180,7 @@ impl KovanApp {
                     .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
                     .corner_radius(CornerRadius::same(10))
                     .show(ui, |ui| {
-                        ui.set_width(right_w);
+                        ui.set_width((right_w - 2.0).max(100.0));
                         ui.set_height(video_h);
                         let cur_epg = self.current_live_epg().cloned();
                         p_action = show_video_viewport(
@@ -2716,16 +3202,16 @@ impl KovanApp {
 
                 ui.add_space(8.0);
 
-                // EPG Panel underneath embedded player
-                let epg_h = (total_h - video_h - 28.0).max(120.0);
+                // EPG Panel underneath embedded player (subtract 26px for 12px margin * 2 + 1px stroke * 2)
+                let epg_outer_h = (total_h - video_h - 12.0).max(110.0);
                 egui::Frame::new()
                     .fill(theme::BG_SIDEBAR)
                     .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
                     .corner_radius(CornerRadius::same(10))
                     .inner_margin(egui::Margin::same(12))
                     .show(ui, |ui| {
-                        ui.set_width(right_w);
-                        ui.set_height(epg_h);
+                        ui.set_width((right_w - 26.0).max(90.0));
+                        ui.set_height((epg_outer_h - 26.0).max(70.0));
                         ui.label(
                             RichText::new("📅 Yayın Akışı (EPG)")
                                 .strong()
@@ -2755,6 +3241,7 @@ impl KovanApp {
                             });
                             egui::ScrollArea::vertical()
                                 .id_salt("live_epg_scroll")
+                                .auto_shrink([false, false])
                                 .show(ui, |ui| {
                                     for entry in &self.current_epg {
                                         let is_now = entry.is_now(now_ts);
@@ -2767,8 +3254,10 @@ impl KovanApp {
                                             .corner_radius(CornerRadius::same(8))
                                             .inner_margin(egui::Margin::same(8))
                                             .show(ui, |ui| {
-                                                ui.set_width(ui.available_width());
-                                                ui.horizontal(|ui| {
+                                                ui.set_width(
+                                                    (ui.available_width() - 16.0).max(60.0),
+                                                );
+                                                ui.horizontal_wrapped(|ui| {
                                                     ui.label(
                                                         RichText::new(format!(
                                                             "{} - {}",
@@ -2797,25 +3286,15 @@ impl KovanApp {
                                                     );
                                                     if entry.has_archive && entry.stop_ts < now_ts {
                                                         if let Some(ch) = &active_ch {
-                                                            if ch.tv_archive {
-                                                                ui.with_layout(
-                                                                    egui::Layout::right_to_left(
-                                                                        egui::Align::Center,
-                                                                    ),
-                                                                    |ui| {
-                                                                        if ui
-                                                                            .small_button(
-                                                                                "⏪ Arşivi İzle",
-                                                                            )
-                                                                            .clicked()
-                                                                        {
-                                                                            play_archive = Some((
-                                                                                ch.clone(),
-                                                                                entry.clone(),
-                                                                            ));
-                                                                        }
-                                                                    },
-                                                                );
+                                                            if ch.tv_archive
+                                                                && ui
+                                                                    .small_button("⏪ Arşivi İzle")
+                                                                    .clicked()
+                                                            {
+                                                                play_archive = Some((
+                                                                    ch.clone(),
+                                                                    entry.clone(),
+                                                                ));
                                                             }
                                                         }
                                                     }
@@ -2824,7 +3303,7 @@ impl KovanApp {
                                                     ui.add_space(4.0);
                                                     theme::paint_progress_bar(
                                                         ui,
-                                                        ui.available_width(),
+                                                        ui.available_width().max(40.0),
                                                         5.0,
                                                         p,
                                                         theme::ACCENT_CYAN,
@@ -2853,8 +3332,10 @@ impl KovanApp {
     }
 
     fn render_movies_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let total_w = ui.available_width();
         let total_h = ui.available_height();
-        let cat_w = 215.0;
+        let cat_w = (total_w * 0.22).clamp(140.0, 215.0);
+        let pane_inner_h = (total_h - 22.0).max(80.0);
 
         ui.horizontal_top(|ui| {
             // Movie Categories Sidebar
@@ -2864,8 +3345,8 @@ impl KovanApp {
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
-                    ui.set_width(cat_w);
-                    ui.set_height(total_h - 10.0);
+                    ui.set_width((cat_w - 22.0).max(100.0));
+                    ui.set_height(pane_inner_h);
                     ui.vertical(|ui| {
                         ui.label(RichText::new("Film Kategorileri").strong().size(14.0));
                         ui.add_space(4.0);
@@ -2879,6 +3360,7 @@ impl KovanApp {
 
                         egui::ScrollArea::vertical()
                             .id_salt("vod_cats_scroll")
+                            .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 if ui
                                     .selectable_label(
@@ -2921,7 +3403,7 @@ impl KovanApp {
 
             ui.add_space(12.0);
 
-            // Virtualized Movie Poster Grid (zero-clone cached index view)
+            // Virtualized Movie Poster Grid (zero-clone cached index view, exact-fit non-clipping cols)
             self.refresh_vod_indices();
             let movies_len = self.cached_vod_indices.len();
             let mut open_movie: Option<VodStream> = None;
@@ -2950,43 +3432,38 @@ impl KovanApp {
                 });
                 ui.add_space(10.0);
 
-                let card_w = 156.0;
-                let gap = 12.0;
-                let cols = ((ui.available_width() + gap) / (card_w + gap))
-                    .floor()
-                    .max(1.0) as usize;
-                let rows = movies_len.div_ceil(cols);
-
-                egui::ScrollArea::vertical()
-                    .id_salt("vod_grid_scroll")
-                    .show_rows(ui, 276.0, rows, |ui, row_range| {
-                        for r in row_range {
-                            ui.horizontal(|ui| {
-                                for c in 0..cols {
-                                    let idx = r * cols + c;
-                                    if idx >= movies_len {
-                                        break;
-                                    }
-                                    let real_idx = self.cached_vod_indices[idx];
-                                    let m = self.catalog.vod_streams[real_idx].clone();
-                                    if self.render_poster_card(
-                                        ui,
-                                        ctx,
-                                        &m.name,
-                                        &m.stream_icon,
-                                        m.quality_badge.as_deref(),
-                                        &m.rating,
-                                        m.year.as_deref(),
-                                        card_w,
-                                    ) {
-                                        open_movie = Some(m);
-                                    }
-                                    ui.add_space(gap - 10.0);
-                                }
-                            });
-                            ui.add_space(10.0);
+                show_virtual_card_grid(
+                    ui,
+                    "vod_grid_scroll",
+                    movies_len,
+                    POSTER_CARD_TARGET_W,
+                    CARD_GRID_GAP,
+                    CARD_GRID_GAP,
+                    poster_card_height,
+                    |ui, idx, card_rect| {
+                        let real_idx = self.cached_vod_indices[idx];
+                        let m = &self.catalog.vod_streams[real_idx];
+                        let data = PosterCardData {
+                            title: &m.name,
+                            poster_url: &m.stream_icon,
+                            quality: m.quality_badge.as_deref(),
+                            rating: &m.rating,
+                            year: m.year.as_deref(),
+                        };
+                        let id = ui.id().with(("vod_card", m.stream_id, idx));
+                        if draw_poster_card_at(
+                            ui,
+                            ctx,
+                            &mut self.image_cache,
+                            id,
+                            card_rect,
+                            &data,
+                            Some(&mut self.last_rendered_cards),
+                        ) {
+                            open_movie = Some(m.clone());
                         }
-                    });
+                    },
+                );
             });
 
             if let Some(m) = open_movie {
@@ -2996,8 +3473,10 @@ impl KovanApp {
     }
 
     fn render_series_view(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let total_w = ui.available_width();
         let total_h = ui.available_height();
-        let cat_w = 215.0;
+        let cat_w = (total_w * 0.22).clamp(140.0, 215.0);
+        let pane_inner_h = (total_h - 22.0).max(80.0);
 
         ui.horizontal_top(|ui| {
             // Series Categories Sidebar
@@ -3007,8 +3486,8 @@ impl KovanApp {
                 .corner_radius(CornerRadius::same(10))
                 .inner_margin(egui::Margin::same(10))
                 .show(ui, |ui| {
-                    ui.set_width(cat_w);
-                    ui.set_height(total_h - 10.0);
+                    ui.set_width((cat_w - 22.0).max(100.0));
+                    ui.set_height(pane_inner_h);
                     ui.vertical(|ui| {
                         ui.label(RichText::new("Dizi Kategorileri").strong().size(14.0));
                         ui.add_space(4.0);
@@ -3022,6 +3501,7 @@ impl KovanApp {
 
                         egui::ScrollArea::vertical()
                             .id_salt("series_cats_scroll")
+                            .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 if ui
                                     .selectable_label(
@@ -3067,7 +3547,7 @@ impl KovanApp {
 
             ui.add_space(12.0);
 
-            // Virtualized Series Poster Grid (zero-clone cached index view)
+            // Virtualized Series Poster Grid (zero-clone cached index view, exact-fit non-clipping cols)
             self.refresh_series_indices();
             let series_len = self.cached_series_indices.len();
             let mut open_ser: Option<SeriesItem> = None;
@@ -3096,48 +3576,40 @@ impl KovanApp {
                 });
                 ui.add_space(10.0);
 
-                let card_w = 156.0;
-                let gap = 12.0;
-                let cols = ((ui.available_width() + gap) / (card_w + gap))
-                    .floor()
-                    .max(1.0) as usize;
-                let rows = series_len.div_ceil(cols);
-
-                egui::ScrollArea::vertical()
-                    .id_salt("series_grid_scroll")
-                    .show_rows(ui, 276.0, rows, |ui, row_range| {
-                        for r in row_range {
-                            ui.horizontal(|ui| {
-                                for c in 0..cols {
-                                    let idx = r * cols + c;
-                                    if idx >= series_len {
-                                        break;
-                                    }
-                                    let real_idx = self.cached_series_indices[idx];
-                                    let s = self.catalog.series_items[real_idx].clone();
-                                    let yr = if s.release_date.len() >= 4 {
-                                        Some(s.release_date[..4].to_string())
-                                    } else {
-                                        None
-                                    };
-                                    if self.render_poster_card(
-                                        ui,
-                                        ctx,
-                                        &s.name,
-                                        &s.cover,
-                                        None,
-                                        &s.rating,
-                                        yr.as_deref(),
-                                        card_w,
-                                    ) {
-                                        open_ser = Some(s);
-                                    }
-                                    ui.add_space(gap - 10.0);
-                                }
-                            });
-                            ui.add_space(10.0);
+                show_virtual_card_grid(
+                    ui,
+                    "series_grid_scroll",
+                    series_len,
+                    POSTER_CARD_TARGET_W,
+                    CARD_GRID_GAP,
+                    CARD_GRID_GAP,
+                    poster_card_height,
+                    |ui, idx, card_rect| {
+                        let real_idx = self.cached_series_indices[idx];
+                        let s = &self.catalog.series_items[real_idx];
+                        let yr = extract_year(&s.release_date).or_else(|| extract_year(&s.name));
+                        let q = detect_quality_badge(&s.name);
+                        let data = PosterCardData {
+                            title: &s.name,
+                            poster_url: &s.cover,
+                            quality: q.as_deref(),
+                            rating: &s.rating,
+                            year: yr.as_deref(),
+                        };
+                        let id = ui.id().with(("series_card", s.series_id, idx));
+                        if draw_poster_card_at(
+                            ui,
+                            ctx,
+                            &mut self.image_cache,
+                            id,
+                            card_rect,
+                            &data,
+                            Some(&mut self.last_rendered_cards),
+                        ) {
+                            open_ser = Some(s.clone());
                         }
-                    });
+                    },
+                );
             });
 
             if let Some(s) = open_ser {
@@ -3159,17 +3631,27 @@ impl KovanApp {
         });
         ui.add_space(12.0);
 
+        let search_q = normalize_search_text(&self.global_search);
         let favs: Vec<FavoriteEntry> = self
             .favorites_list
             .iter()
-            .filter(|f| self.fav_filter.is_none() || self.fav_filter == Some(f.kind))
+            .filter(|f| {
+                (self.fav_filter.is_none() || self.fav_filter == Some(f.kind))
+                    && (search_q.is_empty()
+                        || normalize_search_text(&f.title).contains(&search_q)
+                        || normalize_search_text(&f.category_name).contains(&search_q))
+            })
             .cloned()
             .collect();
 
         if favs.is_empty() {
             ui.label(
-                RichText::new("Henüz favori eklemediniz. Kanal, film veya dizilerdeki ☆ simgesine tıklayarak ekleyebilirsiniz.")
-                    .color(theme::TEXT_SECONDARY),
+                RichText::new(if search_q.is_empty() {
+                    "Henüz favori eklemediniz. Kanal, film veya dizilerdeki ☆ simgesine tıklayarak ekleyebilirsiniz."
+                } else {
+                    "Aramanızla eşleşen favori bulunamadı."
+                })
+                .color(theme::TEXT_SECONDARY),
             );
             return;
         }
@@ -3177,79 +3659,94 @@ impl KovanApp {
         let mut remove_fav: Option<FavoriteEntry> = None;
         let mut open_fav: Option<FavoriteEntry> = None;
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for f in &favs {
-                egui::Frame::new()
-                    .fill(theme::BG_SURFACE)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
-                    .corner_radius(CornerRadius::same(10))
-                    .inner_margin(egui::Margin::same(10))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let (rect, _) =
-                                ui.allocate_exact_size(Vec2::new(48.0, 48.0), Sense::hover());
-                            if let Some(tid) =
-                                self.image_cache
-                                    .get_or_request(ctx, &f.poster_url, ImageKind::Logo)
-                            {
-                                ui.painter().image(
-                                    tid,
-                                    rect,
-                                    egui::Rect::from_min_max(
-                                        egui::Pos2::ZERO,
-                                        egui::Pos2::new(1.0, 1.0),
-                                    ),
-                                    Color32::WHITE,
-                                );
-                            } else {
-                                theme::paint_monogram(ui, rect, &f.title, 8.0);
-                            }
-
-                            ui.vertical(|ui| {
-                                ui.label(RichText::new(&f.title).strong().size(14.5));
-                                ui.horizontal(|ui| {
-                                    theme::badge(
-                                        ui,
-                                        f.kind.label_tr(),
-                                        theme::BG_SURFACE_ELEVATED,
-                                        theme::ACCENT_CYAN,
+        egui::ScrollArea::vertical()
+            .id_salt("favorites_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for f in &favs {
+                    egui::Frame::new()
+                        .fill(theme::BG_SURFACE)
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(egui::Margin::same(10))
+                        .show(ui, |ui| {
+                            let row_w = ui.available_width();
+                            ui.horizontal(|ui| {
+                                let (rect, _) =
+                                    ui.allocate_exact_size(Vec2::new(48.0, 48.0), Sense::hover());
+                                if let Some(tid) = self.image_cache.get_or_request(
+                                    ctx,
+                                    &f.poster_url,
+                                    ImageKind::Logo,
+                                ) {
+                                    ui.painter().image(
+                                        tid,
+                                        rect,
+                                        egui::Rect::from_min_max(
+                                            egui::Pos2::ZERO,
+                                            egui::Pos2::new(1.0, 1.0),
+                                        ),
+                                        Color32::WHITE,
                                     );
-                                    if !f.category_name.is_empty() {
-                                        ui.label(
-                                            RichText::new(&f.category_name)
-                                                .size(12.0)
-                                                .color(theme::TEXT_SECONDARY),
-                                        );
-                                    }
-                                });
-                            });
+                                } else {
+                                    theme::paint_monogram(ui, rect, &f.title, 8.0);
+                                }
 
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui.button("Kaldır").clicked() {
-                                        remove_fav = Some(f.clone());
-                                    }
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new("▶ Aç")
-                                                    .color(theme::BG_ROOT)
-                                                    .strong(),
-                                            )
-                                            .fill(theme::ACCENT_CYAN),
+                                let text_max_w = (row_w - 220.0).max(80.0);
+                                ui.vertical(|ui| {
+                                    ui.set_max_width(text_max_w);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&f.title).strong().size(14.5),
                                         )
-                                        .clicked()
-                                    {
-                                        open_fav = Some(f.clone());
-                                    }
-                                },
-                            );
+                                        .truncate(),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        theme::badge(
+                                            ui,
+                                            f.kind.label_tr(),
+                                            theme::BG_SURFACE_ELEVATED,
+                                            theme::ACCENT_CYAN,
+                                        );
+                                        if !f.category_name.is_empty() {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&f.category_name)
+                                                        .size(12.0)
+                                                        .color(theme::TEXT_SECONDARY),
+                                                )
+                                                .truncate(),
+                                            );
+                                        }
+                                    });
+                                });
+
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.button("Kaldır").clicked() {
+                                            remove_fav = Some(f.clone());
+                                        }
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new("▶ Aç")
+                                                        .color(theme::BG_ROOT)
+                                                        .strong(),
+                                                )
+                                                .fill(theme::ACCENT_CYAN),
+                                            )
+                                            .clicked()
+                                        {
+                                            open_fav = Some(f.clone());
+                                        }
+                                    },
+                                );
+                            });
                         });
-                    });
-                ui.add_space(6.0);
-            }
-        });
+                    ui.add_space(6.0);
+                }
+            });
 
         if let Some(f) = remove_fav {
             self.toggle_favorite(f.kind, f.item_id, &f.title, &f.poster_url, &f.category_name);
@@ -3325,140 +3822,170 @@ impl KovanApp {
         });
         ui.add_space(12.0);
 
+        let search_q = normalize_search_text(&self.global_search);
         let entries: Vec<WatchHistoryEntry> = self
             .all_history
             .iter()
-            .filter(|h| self.history_filter.is_none() || self.history_filter == Some(h.kind))
+            .filter(|h| {
+                (self.history_filter.is_none() || self.history_filter == Some(h.kind))
+                    && (search_q.is_empty()
+                        || normalize_search_text(&h.title).contains(&search_q)
+                        || normalize_search_text(&h.subtitle).contains(&search_q))
+            })
             .cloned()
             .collect();
 
         if entries.is_empty() {
-            ui.label(RichText::new("İzleme geçmişiniz henüz boş.").color(theme::TEXT_SECONDARY));
+            ui.label(
+                RichText::new(if search_q.is_empty() {
+                    "İzleme geçmişiniz henüz boş."
+                } else {
+                    "Aramanızla eşleşen geçmiş kaydı bulunamadı."
+                })
+                .color(theme::TEXT_SECONDARY),
+            );
             return;
         }
 
         let mut resume_item: Option<WatchHistoryEntry> = None;
         let mut delete_item: Option<WatchHistoryEntry> = None;
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            for h in &entries {
-                egui::Frame::new()
-                    .fill(theme::BG_SURFACE)
-                    .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
-                    .corner_radius(CornerRadius::same(10))
-                    .inner_margin(egui::Margin::same(10))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let (rect, _) =
-                                ui.allocate_exact_size(Vec2::new(50.0, 50.0), Sense::hover());
-                            if let Some(tid) =
-                                self.image_cache
-                                    .get_or_request(ctx, &h.poster_url, ImageKind::Logo)
-                            {
-                                ui.painter().image(
-                                    tid,
-                                    rect,
-                                    egui::Rect::from_min_max(
-                                        egui::Pos2::ZERO,
-                                        egui::Pos2::new(1.0, 1.0),
-                                    ),
-                                    Color32::WHITE,
-                                );
-                            } else {
-                                theme::paint_monogram(ui, rect, &h.title, 8.0);
-                            }
+        egui::ScrollArea::vertical()
+            .id_salt("history_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                for h in &entries {
+                    egui::Frame::new()
+                        .fill(theme::BG_SURFACE)
+                        .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
+                        .corner_radius(CornerRadius::same(10))
+                        .inner_margin(egui::Margin::same(10))
+                        .show(ui, |ui| {
+                            let row_w = ui.available_width();
+                            ui.horizontal(|ui| {
+                                let (rect, _) =
+                                    ui.allocate_exact_size(Vec2::new(50.0, 50.0), Sense::hover());
+                                if let Some(tid) = self.image_cache.get_or_request(
+                                    ctx,
+                                    &h.poster_url,
+                                    ImageKind::Logo,
+                                ) {
+                                    ui.painter().image(
+                                        tid,
+                                        rect,
+                                        egui::Rect::from_min_max(
+                                            egui::Pos2::ZERO,
+                                            egui::Pos2::new(1.0, 1.0),
+                                        ),
+                                        Color32::WHITE,
+                                    );
+                                } else {
+                                    theme::paint_monogram(ui, rect, &h.title, 8.0);
+                                }
 
-                            ui.vertical(|ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(RichText::new(&h.title).strong().size(14.5));
-                                    if h.completed {
+                                let text_max_w = (row_w - 245.0).max(80.0);
+                                ui.vertical(|ui| {
+                                    ui.set_max_width(text_max_w);
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(&h.title).strong().size(14.5),
+                                            )
+                                            .truncate(),
+                                        );
+                                        if h.completed {
+                                            theme::badge(
+                                                ui,
+                                                "✓ İZLENDİ",
+                                                Color32::from_rgb(6, 78, 59),
+                                                theme::ACCENT_GREEN,
+                                            );
+                                        }
+                                    });
+                                    ui.horizontal(|ui| {
                                         theme::badge(
                                             ui,
-                                            "✓ İZLENDİ",
-                                            Color32::from_rgb(6, 78, 59),
-                                            theme::ACCENT_GREEN,
-                                        );
-                                    }
-                                });
-                                ui.horizontal(|ui| {
-                                    theme::badge(
-                                        ui,
-                                        h.kind.label_tr(),
-                                        theme::BG_SURFACE_ELEVATED,
-                                        theme::ACCENT_CYAN,
-                                    );
-                                    if !h.subtitle.is_empty() {
-                                        ui.label(
-                                            RichText::new(&h.subtitle)
-                                                .size(12.0)
-                                                .color(theme::TEXT_SECONDARY),
-                                        );
-                                    }
-                                    ui.label(
-                                        RichText::new(format!(
-                                            "• {}",
-                                            format_unix_datetime(h.last_watched_at)
-                                        ))
-                                        .size(11.5)
-                                        .color(theme::TEXT_MUTED),
-                                    );
-                                });
-                                if h.kind != ContentKind::Live && h.duration_secs > 1.0 {
-                                    ui.add_space(4.0);
-                                    ui.horizontal(|ui| {
-                                        theme::paint_progress_bar(
-                                            ui,
-                                            180.0,
-                                            5.0,
-                                            h.progress_ratio(),
+                                            h.kind.label_tr(),
+                                            theme::BG_SURFACE_ELEVATED,
                                             theme::ACCENT_CYAN,
                                         );
+                                        if !h.subtitle.is_empty() {
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(&h.subtitle)
+                                                        .size(12.0)
+                                                        .color(theme::TEXT_SECONDARY),
+                                                )
+                                                .truncate(),
+                                            );
+                                        }
                                         ui.label(
                                             RichText::new(format!(
-                                                "{} / {}",
-                                                format_duration(h.position_secs),
-                                                format_duration(h.duration_secs)
+                                                "• {}",
+                                                format_unix_datetime(h.last_watched_at)
                                             ))
                                             .size(11.5)
-                                            .color(theme::TEXT_SECONDARY),
+                                            .color(theme::TEXT_MUTED),
                                         );
                                     });
-                                }
-                            });
+                                    if h.kind != ContentKind::Live && h.duration_secs > 1.0 {
+                                        ui.add_space(4.0);
+                                        ui.horizontal(|ui| {
+                                            let bar_w = (text_max_w - 110.0).clamp(60.0, 180.0);
+                                            theme::paint_progress_bar(
+                                                ui,
+                                                bar_w,
+                                                5.0,
+                                                h.progress_ratio(),
+                                                theme::ACCENT_CYAN,
+                                            );
+                                            ui.label(
+                                                RichText::new(format!(
+                                                    "{} / {}",
+                                                    format_duration(h.position_secs),
+                                                    format_duration(h.duration_secs)
+                                                ))
+                                                .size(11.5)
+                                                .color(theme::TEXT_SECONDARY),
+                                            );
+                                        });
+                                    }
+                                });
 
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    if ui.button("✕").on_hover_text("Geçmişten Sil").clicked() {
-                                        delete_item = Some(h.clone());
-                                    }
-                                    let btn_lbl = if h.kind == ContentKind::Live {
-                                        "▶ İzle"
-                                    } else if h.completed || h.position_secs < 5.0 {
-                                        "▶ Baştan İzle"
-                                    } else {
-                                        "▶ Devam Et"
-                                    };
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new(btn_lbl)
-                                                    .color(theme::BG_ROOT)
-                                                    .strong(),
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        if ui.button("✕").on_hover_text("Geçmişten Sil").clicked()
+                                        {
+                                            delete_item = Some(h.clone());
+                                        }
+                                        let btn_lbl = if h.kind == ContentKind::Live {
+                                            "▶ İzle"
+                                        } else if h.completed || h.position_secs < 5.0 {
+                                            "▶ Baştan İzle"
+                                        } else {
+                                            "▶ Devam Et"
+                                        };
+                                        if ui
+                                            .add(
+                                                egui::Button::new(
+                                                    RichText::new(btn_lbl)
+                                                        .color(theme::BG_ROOT)
+                                                        .strong(),
+                                                )
+                                                .fill(theme::ACCENT_CYAN),
                                             )
-                                            .fill(theme::ACCENT_CYAN),
-                                        )
-                                        .clicked()
-                                    {
-                                        resume_item = Some(h.clone());
-                                    }
-                                },
-                            );
+                                            .clicked()
+                                        {
+                                            resume_item = Some(h.clone());
+                                        }
+                                    },
+                                );
+                            });
                         });
-                    });
-                ui.add_space(6.0);
-            }
-        });
+                    ui.add_space(6.0);
+                }
+            });
 
         if let Some(h) = resume_item {
             self.resume_from_history(&h, ctx);
@@ -3808,6 +4335,7 @@ impl KovanApp {
         let Some(vod) = self.open_vod_modal.clone() else {
             return;
         };
+        let mut window_open = true;
         let mut close_modal = false;
         let mut play_at: Option<f64> = None;
         let mut launch_ext = false;
@@ -3823,224 +4351,257 @@ impl KovanApp {
             .favorite_set
             .contains(&(ContentKind::Vod, vod.stream_id));
         let details = self.open_vod_details.clone();
+        let auto_resume = self.settings.auto_resume;
+        let screen = ctx.screen_rect();
+        let modal_w = (screen.width() - 36.0).clamp(300.0, 680.0);
+        let modal_h = (screen.height() - 36.0).max(240.0);
 
         egui::Window::new(&vod.name)
+            .id(egui::Id::new("kovan_vod_detail_modal"))
+            .open(&mut window_open)
             .collapsible(false)
             .resizable(true)
-            .default_width(680.0)
+            .constrain_to(screen.shrink(12.0))
+            .default_width(modal_w)
+            .max_width(modal_w)
+            .max_height(modal_h)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
-                ui.horizontal_top(|ui| {
-                    // Poster
-                    let (rect, _) = ui.allocate_exact_size(Vec2::new(180.0, 265.0), Sense::hover());
-                    let poster_url = details
-                        .as_ref()
-                        .map(|d| d.poster_url.as_str())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(&vod.stream_icon);
-                    if let Some(tid) =
-                        self.image_cache
-                            .get_or_request(ctx, poster_url, ImageKind::Poster)
-                    {
-                        ui.painter().image(
-                            tid,
-                            rect,
-                            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
-                            Color32::WHITE,
-                        );
-                    } else {
-                        theme::paint_monogram(ui, rect, &vod.name, 10.0);
-                    }
-
-                    ui.add_space(14.0);
-
-                    ui.vertical(|ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            if let Some(b) = &vod.quality_badge {
-                                let (bg, fg) = theme::quality_badge_color(b);
-                                theme::badge(ui, b, bg, fg);
-                            }
-                            let rating = details
+                egui::ScrollArea::vertical()
+                    .id_salt("vod_modal_body_scroll")
+                    .show(ui, |ui| {
+                        ui.horizontal_top(|ui| {
+                            // Poster (shrinks gracefully on narrow screens)
+                            let poster_w: f32 = if modal_w < 480.0 { 110.0 } else { 180.0 };
+                            let poster_h = (poster_w * 1.47).round();
+                            let (rect, _) = ui
+                                .allocate_exact_size(Vec2::new(poster_w, poster_h), Sense::hover());
+                            let poster_url = details
                                 .as_ref()
-                                .map(|d| d.rating.as_str())
+                                .map(|d| d.poster_url.as_str())
                                 .filter(|s| !s.is_empty())
-                                .unwrap_or(&vod.rating);
-                            if !rating.is_empty() && rating != "0" {
-                                theme::badge(
-                                    ui,
-                                    &format!("★ {rating}"),
-                                    Color32::from_rgb(120, 53, 15),
-                                    theme::ACCENT_AMBER,
-                                );
-                            }
-                            if let Some(yr) = details
-                                .as_ref()
-                                .map(|d| d.release_date.as_str())
-                                .filter(|s| !s.is_empty())
-                                .or(vod.year.as_deref())
+                                .unwrap_or(&vod.stream_icon);
+                            if let Some(tid) =
+                                self.image_cache
+                                    .get_or_request(ctx, poster_url, ImageKind::Poster)
                             {
-                                theme::badge(
-                                    ui,
-                                    yr,
-                                    theme::BG_SURFACE_ELEVATED,
-                                    theme::TEXT_PRIMARY,
+                                ui.painter().image(
+                                    tid,
+                                    rect,
+                                    egui::Rect::from_min_max(
+                                        egui::Pos2::ZERO,
+                                        egui::Pos2::new(1.0, 1.0),
+                                    ),
+                                    Color32::WHITE,
                                 );
+                            } else {
+                                theme::paint_monogram(ui, rect, &vod.name, 10.0);
                             }
-                            if let Some(d) = &details {
-                                if !d.duration.is_empty() {
-                                    theme::badge(
-                                        ui,
-                                        &d.duration,
-                                        theme::BG_SURFACE_ELEVATED,
-                                        theme::TEXT_SECONDARY,
-                                    );
-                                }
-                            }
-                        });
 
-                        ui.add_space(8.0);
-                        if self.loading_vod_details {
-                            ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.label("Film detayları yükleniyor...");
-                            });
-                        } else if let Some(d) = &details {
-                            if !d.genre.is_empty() {
-                                ui.label(
-                                    RichText::new(format!("Tür: {}", d.genre))
-                                        .size(12.5)
-                                        .color(theme::ACCENT_CYAN),
-                                );
-                            }
-                            if !d.director.is_empty() {
-                                ui.label(
-                                    RichText::new(format!("Yönetmen: {}", d.director))
-                                        .size(12.5)
-                                        .color(theme::TEXT_SECONDARY),
-                                );
-                            }
-                            if !d.cast.is_empty() {
-                                ui.label(
-                                    RichText::new(format!("Oyuncular: {}", d.cast))
-                                        .size(12.0)
-                                        .color(theme::TEXT_SECONDARY),
-                                );
-                            }
-                            if !d.plot.is_empty() {
-                                ui.add_space(6.0);
-                                egui::ScrollArea::vertical()
-                                    .max_height(110.0)
-                                    .show(ui, |ui| {
-                                        ui.label(RichText::new(&d.plot).size(13.0));
-                                    });
-                            }
-                        }
+                            ui.add_space(14.0);
 
-                        ui.add_space(12.0);
-                        if let Some(hist) = &saved_hist {
-                            if !hist.completed && hist.position_secs > 5.0 {
-                                ui.label(
-                                    RichText::new(format!(
-                                        "Kaldığınız yer: {} ({} dk kaldı)",
-                                        format_duration(hist.position_secs),
-                                        hist.remaining_mins()
-                                    ))
-                                    .size(12.5)
-                                    .color(theme::ACCENT_GREEN),
-                                );
-                                theme::paint_progress_bar(
-                                    ui,
-                                    260.0,
-                                    6.0,
-                                    hist.progress_ratio(),
-                                    theme::ACCENT_GREEN,
-                                );
+                            ui.vertical(|ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    if let Some(b) = &vod.quality_badge {
+                                        let (bg, fg) = theme::quality_badge_color(b);
+                                        theme::badge(ui, b, bg, fg);
+                                    }
+                                    let rating = details
+                                        .as_ref()
+                                        .map(|d| d.rating.as_str())
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or(&vod.rating);
+                                    if !rating.is_empty() && rating != "0" && rating != "0.0" {
+                                        theme::badge(
+                                            ui,
+                                            &format!("★ {rating}"),
+                                            Color32::from_rgb(120, 53, 15),
+                                            theme::ACCENT_AMBER,
+                                        );
+                                    }
+                                    if let Some(yr) = details
+                                        .as_ref()
+                                        .map(|d| d.release_date.as_str())
+                                        .filter(|s| !s.is_empty())
+                                        .or(vod.year.as_deref())
+                                    {
+                                        theme::badge(
+                                            ui,
+                                            yr,
+                                            theme::BG_SURFACE_ELEVATED,
+                                            theme::TEXT_PRIMARY,
+                                        );
+                                    }
+                                    if let Some(d) = &details {
+                                        if !d.duration.is_empty() {
+                                            theme::badge(
+                                                ui,
+                                                &d.duration,
+                                                theme::BG_SURFACE_ELEVATED,
+                                                theme::TEXT_SECONDARY,
+                                            );
+                                        }
+                                    }
+                                });
+
                                 ui.add_space(8.0);
-                            }
-                        }
+                                if self.loading_vod_details {
+                                    ui.horizontal(|ui| {
+                                        ui.spinner();
+                                        ui.label("Film detayları yükleniyor...");
+                                    });
+                                } else if let Some(d) = &details {
+                                    if !d.genre.is_empty() {
+                                        ui.label(
+                                            RichText::new(format!("Tür: {}", d.genre))
+                                                .size(12.5)
+                                                .color(theme::ACCENT_CYAN),
+                                        );
+                                    }
+                                    if !d.director.is_empty() {
+                                        ui.label(
+                                            RichText::new(format!("Yönetmen: {}", d.director))
+                                                .size(12.5)
+                                                .color(theme::TEXT_SECONDARY),
+                                        );
+                                    }
+                                    if !d.cast.is_empty() {
+                                        ui.label(
+                                            RichText::new(format!("Oyuncular: {}", d.cast))
+                                                .size(12.0)
+                                                .color(theme::TEXT_SECONDARY),
+                                        );
+                                    }
+                                    if !d.plot.is_empty() {
+                                        ui.add_space(6.0);
+                                        egui::ScrollArea::vertical()
+                                            .id_salt("vod_modal_plot_scroll")
+                                            .max_height(110.0)
+                                            .show(ui, |ui| {
+                                                ui.label(RichText::new(&d.plot).size(13.0));
+                                            });
+                                    }
+                                }
 
-                        ui.horizontal_wrapped(|ui| {
-                            if let Some(hist) = &saved_hist {
-                                if !hist.completed && hist.position_secs > 5.0 {
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new(format!(
-                                                    "▶ Devam Et ({})",
+                                ui.add_space(12.0);
+                                let resume_pos = saved_hist
+                                    .as_ref()
+                                    .filter(|h| !h.completed && h.position_secs > 5.0);
+                                if let Some(hist) = resume_pos {
+                                    ui.label(
+                                        RichText::new(format!(
+                                            "Kaldığınız yer: {} ({} dk kaldı)",
+                                            format_duration(hist.position_secs),
+                                            hist.remaining_mins()
+                                        ))
+                                        .size(12.5)
+                                        .color(theme::ACCENT_GREEN),
+                                    );
+                                    theme::paint_progress_bar(
+                                        ui,
+                                        ui.available_width().clamp(80.0, 260.0),
+                                        6.0,
+                                        hist.progress_ratio(),
+                                        theme::ACCENT_GREEN,
+                                    );
+                                    ui.add_space(8.0);
+                                }
+
+                                ui.horizontal_wrapped(|ui| {
+                                    if let Some(hist) = resume_pos {
+                                        if auto_resume {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new(format!(
+                                                            "▶ Devam Et ({})",
+                                                            format_duration(hist.position_secs)
+                                                        ))
+                                                        .strong()
+                                                        .color(theme::BG_ROOT),
+                                                    )
+                                                    .fill(theme::ACCENT_CYAN),
+                                                )
+                                                .clicked()
+                                            {
+                                                play_at = Some(hist.position_secs);
+                                            }
+                                            if ui.button("⏮ Baştan Başlat").clicked() {
+                                                play_at = Some(0.0);
+                                            }
+                                        } else {
+                                            if ui
+                                                .add(
+                                                    egui::Button::new(
+                                                        RichText::new("▶ Filmi İzle")
+                                                            .strong()
+                                                            .color(theme::BG_ROOT),
+                                                    )
+                                                    .fill(theme::ACCENT_CYAN),
+                                                )
+                                                .clicked()
+                                            {
+                                                play_at = Some(0.0);
+                                            }
+                                            if ui
+                                                .button(format!(
+                                                    "▶ Kaldığın Yerden ({})",
                                                     format_duration(hist.position_secs)
                                                 ))
-                                                .strong()
-                                                .color(theme::BG_ROOT),
+                                                .clicked()
+                                            {
+                                                play_at = Some(hist.position_secs);
+                                            }
+                                        }
+                                    } else if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("▶ Filmi İzle")
+                                                    .strong()
+                                                    .color(theme::BG_ROOT),
                                             )
                                             .fill(theme::ACCENT_CYAN),
                                         )
                                         .clicked()
                                     {
-                                        play_at = Some(hist.position_secs);
-                                    }
-                                    if ui.button("⏮ Baştan Başlat").clicked() {
                                         play_at = Some(0.0);
                                     }
-                                } else if ui
-                                    .add(
-                                        egui::Button::new(
-                                            RichText::new("▶ Filmi İzle")
-                                                .strong()
-                                                .color(theme::BG_ROOT),
-                                        )
-                                        .fill(theme::ACCENT_CYAN),
-                                    )
-                                    .clicked()
-                                {
-                                    play_at = Some(0.0);
-                                }
-                            } else if ui
-                                .add(
-                                    egui::Button::new(
-                                        RichText::new("▶ Filmi İzle")
-                                            .strong()
-                                            .color(theme::BG_ROOT),
-                                    )
-                                    .fill(theme::ACCENT_CYAN),
-                                )
-                                .clicked()
-                            {
-                                play_at = Some(0.0);
-                            }
 
-                            if ui.button("↗ Harici Oynatıcı").clicked() {
-                                launch_ext = true;
-                            }
-                            if ui
-                                .button(if is_fav {
-                                    "★ Favorilerde"
-                                } else {
-                                    "☆ Favoriye Ekle"
-                                })
-                                .clicked()
-                            {
-                                toggle_fav = true;
-                            }
-                            if let Some(d) = &details {
-                                if !d.youtube_trailer.is_empty() && ui.button("🎞 Fragman").clicked()
-                                {
-                                    let yt = if d.youtube_trailer.starts_with("http") {
-                                        d.youtube_trailer.clone()
-                                    } else {
-                                        format!(
-                                            "https://www.youtube.com/watch?v={}",
-                                            d.youtube_trailer
-                                        )
-                                    };
-                                    ctx.open_url(egui::OpenUrl::new_tab(yt));
-                                }
-                            }
-                            if ui.button("Kapat").clicked() {
-                                close_modal = true;
-                            }
+                                    if ui.button("↗ Harici Oynatıcı").clicked() {
+                                        launch_ext = true;
+                                    }
+                                    if ui
+                                        .button(if is_fav {
+                                            "★ Favorilerde"
+                                        } else {
+                                            "☆ Favoriye Ekle"
+                                        })
+                                        .clicked()
+                                    {
+                                        toggle_fav = true;
+                                    }
+                                    if let Some(d) = &details {
+                                        if !d.youtube_trailer.is_empty()
+                                            && ui.button("🎞 Fragman").clicked()
+                                        {
+                                            let yt = if d.youtube_trailer.starts_with("http") {
+                                                d.youtube_trailer.clone()
+                                            } else {
+                                                format!(
+                                                    "https://www.youtube.com/watch?v={}",
+                                                    d.youtube_trailer
+                                                )
+                                            };
+                                            ctx.open_url(egui::OpenUrl::new_tab(yt));
+                                        }
+                                    }
+                                    if ui.button("Kapat").clicked() {
+                                        close_modal = true;
+                                    }
+                                });
+                            });
                         });
                     });
-                });
             });
 
         if let Some(pos) = play_at {
@@ -4050,11 +4611,15 @@ impl KovanApp {
             if let Some(acc) = &self.active_account {
                 let url =
                     XtreamClient::vod_stream_url(acc, vod.stream_id, &vod.container_extension);
-                let start = saved_hist
-                    .as_ref()
-                    .filter(|h| !h.completed)
-                    .map(|h| h.position_secs)
-                    .unwrap_or(0.0);
+                let start = if self.settings.auto_resume {
+                    saved_hist
+                        .as_ref()
+                        .filter(|h| !h.completed)
+                        .map(|h| h.position_secs)
+                        .unwrap_or(0.0)
+                } else {
+                    0.0
+                };
                 match launch_external_player(
                     &self.settings.external_player,
                     &url,
@@ -4078,7 +4643,7 @@ impl KovanApp {
                 &cat,
             );
         }
-        if close_modal {
+        if close_modal || !window_open {
             self.open_vod_modal = None;
         }
     }
@@ -4087,6 +4652,7 @@ impl KovanApp {
         let Some(series) = self.open_series_modal.clone() else {
             return;
         };
+        let mut window_open = true;
         let mut close_modal = false;
         let mut play_ep: Option<(Episode, f64)> = None;
         let mut toggle_fav = false;
@@ -4094,19 +4660,74 @@ impl KovanApp {
             .favorite_set
             .contains(&(ContentKind::Series, series.series_id));
         let details = self.open_series_details.clone();
+        let auto_resume = self.settings.auto_resume;
+        let screen = ctx.screen_rect();
+        let modal_w = (screen.width() - 36.0).clamp(320.0, 760.0);
+        let modal_h = (screen.height() - 36.0).clamp(260.0, 620.0);
+
+        // Merge non-empty metadata from SeriesDetails and SeriesItem
+        let cover_url = details
+            .as_ref()
+            .map(|d| d.cover.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&series.cover)
+            .to_string();
+        let rating = details
+            .as_ref()
+            .map(|d| d.rating.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&series.rating);
+        let genre = details
+            .as_ref()
+            .map(|d| d.genre.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&series.genre);
+        let release_date = details
+            .as_ref()
+            .map(|d| d.release_date.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&series.release_date);
+        let director = details
+            .as_ref()
+            .map(|d| d.director.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&series.director);
+        let cast = details
+            .as_ref()
+            .map(|d| d.cast.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&series.cast);
+        let plot = details
+            .as_ref()
+            .map(|d| d.plot.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&series.plot);
+        let trailer = details
+            .as_ref()
+            .map(|d| d.youtube_trailer.as_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&series.youtube_trailer);
 
         egui::Window::new(&series.name)
+            .id(egui::Id::new("kovan_series_detail_modal"))
+            .open(&mut window_open)
             .collapsible(false)
             .resizable(true)
-            .default_width(760.0)
-            .default_height(560.0)
+            .constrain_to(screen.shrink(12.0))
+            .default_width(modal_w)
+            .default_height(modal_h)
+            .max_width(modal_w)
+            .max_height(modal_h)
             .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
             .show(ctx, |ui| {
                 ui.horizontal_top(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::new(135.0, 200.0), Sense::hover());
+                    let poster_w: f32 = if modal_w < 500.0 { 95.0 } else { 130.0 };
+                    let poster_h = (poster_w * 1.48).round();
+                    let (rect, _) =
+                        ui.allocate_exact_size(Vec2::new(poster_w, poster_h), Sense::hover());
                     if let Some(tid) =
                         self.image_cache
-                            .get_or_request(ctx, &series.cover, ImageKind::Poster)
+                            .get_or_request(ctx, &cover_url, ImageKind::Poster)
                     {
                         ui.painter().image(
                             tid,
@@ -4121,41 +4742,61 @@ impl KovanApp {
                     ui.add_space(12.0);
                     ui.vertical(|ui| {
                         ui.horizontal_wrapped(|ui| {
-                            if !series.rating.is_empty() && series.rating != "0" {
+                            if !rating.is_empty() && rating != "0" && rating != "0.0" {
                                 theme::badge(
                                     ui,
-                                    &format!("★ {}", series.rating),
+                                    &format!("★ {rating}"),
                                     Color32::from_rgb(120, 53, 15),
                                     theme::ACCENT_AMBER,
                                 );
                             }
-                            if !series.genre.is_empty() {
+                            if !genre.is_empty() {
                                 theme::badge(
                                     ui,
-                                    &series.genre,
+                                    genre,
                                     theme::BG_SURFACE_ELEVATED,
                                     theme::ACCENT_CYAN,
                                 );
                             }
-                            if !series.release_date.is_empty() {
+                            if !release_date.is_empty() {
                                 theme::badge(
                                     ui,
-                                    &series.release_date,
+                                    release_date,
                                     theme::BG_SURFACE_ELEVATED,
                                     theme::TEXT_SECONDARY,
                                 );
                             }
                         });
-                        if !series.plot.is_empty() {
-                            ui.add_space(6.0);
+                        if !director.is_empty() {
                             ui.label(
-                                RichText::new(&series.plot)
-                                    .size(12.5)
+                                RichText::new(format!("Yönetmen: {director}"))
+                                    .size(12.0)
                                     .color(theme::TEXT_SECONDARY),
                             );
                         }
+                        if !cast.is_empty() {
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(format!("Oyuncular: {cast}"))
+                                        .size(11.5)
+                                        .color(theme::TEXT_SECONDARY),
+                                )
+                                .truncate(),
+                            );
+                        }
+                        if !plot.is_empty() {
+                            ui.add_space(4.0);
+                            egui::ScrollArea::vertical()
+                                .id_salt("series_modal_plot_scroll")
+                                .max_height(84.0)
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(plot).size(12.5).color(theme::TEXT_SECONDARY),
+                                    );
+                                });
+                        }
                         ui.add_space(8.0);
-                        ui.horizontal(|ui| {
+                        ui.horizontal_wrapped(|ui| {
                             if ui
                                 .button(if is_fav {
                                     "★ Favorilerde"
@@ -4166,6 +4807,14 @@ impl KovanApp {
                             {
                                 toggle_fav = true;
                             }
+                            if !trailer.is_empty() && ui.button("🎞 Fragman").clicked() {
+                                let yt = if trailer.starts_with("http") {
+                                    trailer.to_string()
+                                } else {
+                                    format!("https://www.youtube.com/watch?v={trailer}")
+                                };
+                                ctx.open_url(egui::OpenUrl::new_tab(yt));
+                            }
                             if ui.button("Kapat").clicked() {
                                 close_modal = true;
                             }
@@ -4173,9 +4822,9 @@ impl KovanApp {
                     });
                 });
 
-                ui.add_space(10.0);
-                ui.separator();
                 ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(6.0);
 
                 if self.loading_series_details {
                     ui.horizontal(|ui| {
@@ -4195,31 +4844,43 @@ impl KovanApp {
                             }
                         }
                     });
-                    ui.add_space(8.0);
+                    ui.add_space(6.0);
 
                     if let Some(episodes) = d.episodes_by_season.get(&self.selected_season) {
+                        let ep_scroll_h = (ui.available_height() - 8.0).clamp(120.0, 340.0);
                         egui::ScrollArea::vertical()
-                            .max_height(280.0)
+                            .id_salt("series_modal_episodes_scroll")
+                            .max_height(ep_scroll_h)
+                            .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 for ep in episodes {
                                     let hist = self.series_episode_progress.get(&ep.id);
+                                    let has_resume = hist
+                                        .map(|h| !h.completed && h.position_secs > 5.0)
+                                        .unwrap_or(false);
                                     egui::Frame::new()
                                         .fill(theme::BG_SURFACE)
                                         .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
                                         .corner_radius(CornerRadius::same(8))
                                         .inner_margin(egui::Margin::same(10))
                                         .show(ui, |ui| {
-                                            ui.set_width(ui.available_width());
+                                            let row_w = (ui.available_width() - 20.0).max(120.0);
+                                            ui.set_width(row_w);
                                             ui.horizontal(|ui| {
+                                                let text_w = (row_w - 175.0).max(80.0);
                                                 ui.vertical(|ui| {
+                                                    ui.set_max_width(text_w);
                                                     ui.horizontal(|ui| {
-                                                        ui.label(
-                                                            RichText::new(format!(
-                                                                "{}. {}",
-                                                                ep.episode_num, ep.title
-                                                            ))
-                                                            .strong()
-                                                            .size(13.5),
+                                                        ui.add(
+                                                            egui::Label::new(
+                                                                RichText::new(format!(
+                                                                    "{}. {}",
+                                                                    ep.episode_num, ep.title
+                                                                ))
+                                                                .strong()
+                                                                .size(13.5),
+                                                            )
+                                                            .truncate(),
                                                         );
                                                         if !ep.duration_str.is_empty() {
                                                             ui.label(
@@ -4247,11 +4908,11 @@ impl KovanApp {
                                                         );
                                                     }
                                                     if let Some(h) = hist {
-                                                        if !h.completed && h.position_secs > 5.0 {
+                                                        if has_resume {
                                                             ui.add_space(4.0);
                                                             theme::paint_progress_bar(
                                                                 ui,
-                                                                200.0,
+                                                                text_w.clamp(60.0, 200.0),
                                                                 5.0,
                                                                 h.progress_ratio(),
                                                                 theme::ACCENT_CYAN,
@@ -4267,8 +4928,7 @@ impl KovanApp {
                                                     |ui| {
                                                         let (btn_lbl, start_at) = match hist {
                                                             Some(h)
-                                                                if !h.completed
-                                                                    && h.position_secs > 5.0 =>
+                                                                if has_resume && auto_resume =>
                                                             {
                                                                 (
                                                                     format!(
@@ -4295,6 +4955,34 @@ impl KovanApp {
                                                         {
                                                             play_ep = Some((ep.clone(), start_at));
                                                         }
+                                                        if has_resume {
+                                                            if auto_resume {
+                                                                if ui
+                                                                    .button("⏮")
+                                                                    .on_hover_text("Baştan Başlat")
+                                                                    .clicked()
+                                                                {
+                                                                    play_ep =
+                                                                        Some((ep.clone(), 0.0));
+                                                                }
+                                                            } else if let Some(h) = hist {
+                                                                if ui
+                                                                    .button("⏩")
+                                                                    .on_hover_text(format!(
+                                                                        "Kaldığın Yerden ({})",
+                                                                        format_duration(
+                                                                            h.position_secs
+                                                                        )
+                                                                    ))
+                                                                    .clicked()
+                                                                {
+                                                                    play_ep = Some((
+                                                                        ep.clone(),
+                                                                        h.position_secs,
+                                                                    ));
+                                                                }
+                                                            }
+                                                        }
                                                     },
                                                 );
                                             });
@@ -4315,7 +5003,7 @@ impl KovanApp {
             self.play_episode(
                 &series.name,
                 series.series_id,
-                &series.cover,
+                &cover_url,
                 &ep,
                 start_at,
                 details,
@@ -4331,212 +5019,9 @@ impl KovanApp {
                 &cat,
             );
         }
-        if close_modal {
+        if close_modal || !window_open {
             self.open_series_modal = None;
         }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn render_poster_card(
-        &mut self,
-        ui: &mut egui::Ui,
-        ctx: &egui::Context,
-        title: &str,
-        poster_url: &str,
-        quality: Option<&str>,
-        rating: &str,
-        year: Option<&str>,
-        card_w: f32,
-    ) -> bool {
-        let poster_h = card_w * 1.38;
-        let resp = egui::Frame::new()
-            .fill(theme::BG_SURFACE)
-            .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(egui::Margin::same(6))
-            .show(ui, |ui| {
-                ui.set_width(card_w);
-                ui.vertical(|ui| {
-                    let (rect, _) =
-                        ui.allocate_exact_size(Vec2::new(card_w, poster_h), Sense::hover());
-                    if let Some(tid) =
-                        self.image_cache
-                            .get_or_request(ctx, poster_url, ImageKind::Poster)
-                    {
-                        ui.painter().image(
-                            tid,
-                            rect,
-                            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
-                            Color32::WHITE,
-                        );
-                    } else {
-                        theme::paint_monogram(ui, rect, title, 8.0);
-                    }
-
-                    // Top-left rating badge overlay
-                    if !rating.is_empty() && rating != "0" && rating != "0.0" {
-                        let badge_rect = egui::Rect::from_min_size(
-                            rect.min + Vec2::new(6.0, 6.0),
-                            Vec2::new(46.0, 20.0),
-                        );
-                        ui.painter().rect_filled(
-                            badge_rect,
-                            CornerRadius::same(5),
-                            Color32::from_rgba_unmultiplied(15, 23, 42, 220),
-                        );
-                        ui.painter().text(
-                            badge_rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            format!("★ {rating}"),
-                            egui::FontId::proportional(11.0),
-                            theme::ACCENT_AMBER,
-                        );
-                    }
-
-                    if let Some(q) = quality {
-                        let badge_rect = egui::Rect::from_min_size(
-                            egui::Pos2::new(rect.max.x - 44.0, rect.min.y + 6.0),
-                            Vec2::new(38.0, 20.0),
-                        );
-                        let (bg, fg) = theme::quality_badge_color(q);
-                        ui.painter()
-                            .rect_filled(badge_rect, CornerRadius::same(5), bg);
-                        ui.painter().text(
-                            badge_rect.center(),
-                            egui::Align2::CENTER_CENTER,
-                            q,
-                            egui::FontId::proportional(10.5),
-                            fg,
-                        );
-                    }
-
-                    ui.add_space(5.0);
-                    ui.add(egui::Label::new(RichText::new(title).size(12.5).strong()).truncate());
-                    if let Some(yr) = year {
-                        ui.label(RichText::new(yr).size(11.0).color(theme::TEXT_MUTED));
-                    } else {
-                        ui.add_space(14.0);
-                    }
-                });
-            })
-            .response
-            .interact(Sense::click());
-
-        resp.clicked()
-    }
-
-    fn render_continue_card(
-        &mut self,
-        ui: &mut egui::Ui,
-        ctx: &egui::Context,
-        entry: &WatchHistoryEntry,
-    ) -> bool {
-        let card_w = 240.0;
-        let resp = egui::Frame::new()
-            .fill(theme::BG_SURFACE)
-            .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(egui::Margin::same(10))
-            .show(ui, |ui| {
-                ui.set_width(card_w);
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::new(56.0, 80.0), Sense::hover());
-                    if let Some(tid) =
-                        self.image_cache
-                            .get_or_request(ctx, &entry.poster_url, ImageKind::Poster)
-                    {
-                        ui.painter().image(
-                            tid,
-                            rect,
-                            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
-                            Color32::WHITE,
-                        );
-                    } else {
-                        theme::paint_monogram(ui, rect, &entry.title, 6.0);
-                    }
-
-                    ui.vertical(|ui| {
-                        ui.add(
-                            egui::Label::new(RichText::new(&entry.title).strong().size(13.0))
-                                .truncate(),
-                        );
-                        if !entry.subtitle.is_empty() {
-                            ui.add(
-                                egui::Label::new(
-                                    RichText::new(&entry.subtitle)
-                                        .size(11.5)
-                                        .color(theme::TEXT_SECONDARY),
-                                )
-                                .truncate(),
-                            );
-                        }
-                        ui.add_space(6.0);
-                        theme::paint_progress_bar(
-                            ui,
-                            165.0,
-                            6.0,
-                            entry.progress_ratio(),
-                            theme::ACCENT_CYAN,
-                        );
-                        ui.add_space(4.0);
-                        let pct = (entry.progress_ratio() * 100.0).round() as u32;
-                        ui.label(
-                            RichText::new(format!("%{pct} • {} dk kaldı", entry.remaining_mins()))
-                                .size(11.0)
-                                .color(theme::ACCENT_CYAN),
-                        );
-                    });
-                });
-            })
-            .response
-            .interact(Sense::click());
-        resp.clicked()
-    }
-
-    fn render_compact_channel_card(
-        &mut self,
-        ui: &mut egui::Ui,
-        ctx: &egui::Context,
-        entry: &WatchHistoryEntry,
-    ) -> bool {
-        let resp = egui::Frame::new()
-            .fill(theme::BG_SURFACE)
-            .stroke(Stroke::new(1.0_f32, theme::BORDER_SUBTLE))
-            .corner_radius(CornerRadius::same(10))
-            .inner_margin(egui::Margin::same(10))
-            .show(ui, |ui| {
-                ui.set_width(185.0);
-                ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::new(40.0, 40.0), Sense::hover());
-                    if let Some(tid) =
-                        self.image_cache
-                            .get_or_request(ctx, &entry.poster_url, ImageKind::Logo)
-                    {
-                        ui.painter().image(
-                            tid,
-                            rect,
-                            egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
-                            Color32::WHITE,
-                        );
-                    } else {
-                        theme::paint_monogram(ui, rect, &entry.title, 8.0);
-                    }
-                    ui.vertical(|ui| {
-                        ui.add(
-                            egui::Label::new(RichText::new(&entry.title).strong().size(13.0))
-                                .truncate(),
-                        );
-                        ui.label(
-                            RichText::new("● Canlı İzle")
-                                .size(11.0)
-                                .color(theme::ACCENT_GREEN),
-                        );
-                    });
-                });
-            })
-            .response
-            .interact(Sense::click());
-        resp.clicked()
     }
 
     fn show_toast_overlay(&mut self, ctx: &egui::Context) {
@@ -4547,12 +5032,8 @@ impl KovanApp {
             self.toast = None;
             return;
         }
-        let screen = ctx.screen_rect();
         egui::Area::new(egui::Id::new("kovan_toast"))
-            .fixed_pos(egui::Pos2::new(
-                screen.center().x - 200.0,
-                screen.max.y - 64.0,
-            ))
+            .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -20.0))
             .order(egui::Order::Tooltip)
             .show(ctx, |ui| {
                 let (bg, border) = if toast.is_error {
@@ -4566,7 +5047,7 @@ impl KovanApp {
                     .corner_radius(CornerRadius::same(10))
                     .inner_margin(egui::Margin::symmetric(16, 10))
                     .show(ui, |ui| {
-                        ui.set_max_width(400.0);
+                        ui.set_max_width((ctx.screen_rect().width() - 48.0).clamp(180.0, 440.0));
                         ui.label(RichText::new(&toast.text).size(13.0).color(Color32::WHITE));
                     });
             });

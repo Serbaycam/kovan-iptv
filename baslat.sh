@@ -4,11 +4,11 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
-if [[ ! -x "$SCRIPT_DIR/kovan-iptv" ]]; then
-    if [[ -x "$SCRIPT_DIR/target/release/kovan-iptv" ]]; then
-        cp "$SCRIPT_DIR/target/release/kovan-iptv" "$SCRIPT_DIR/kovan-iptv"
-        chmod +x "$SCRIPT_DIR/kovan-iptv"
-    elif command -v cargo >/dev/null 2>&1; then
+if [[ -x "$SCRIPT_DIR/target/release/kovan-iptv" ]] && { [[ ! -x "$SCRIPT_DIR/kovan-iptv" ]] || [[ "$SCRIPT_DIR/target/release/kovan-iptv" -nt "$SCRIPT_DIR/kovan-iptv" ]]; }; then
+    cp "$SCRIPT_DIR/target/release/kovan-iptv" "$SCRIPT_DIR/kovan-iptv"
+    chmod +x "$SCRIPT_DIR/kovan-iptv"
+elif [[ ! -x "$SCRIPT_DIR/kovan-iptv" ]]; then
+    if command -v cargo >/dev/null 2>&1; then
         echo "Kovan IPTV ilk çalıştırma için derleniyor (cargo build --release)..."
         cargo build --release
         cp "$SCRIPT_DIR/target/release/kovan-iptv" "$SCRIPT_DIR/kovan-iptv"

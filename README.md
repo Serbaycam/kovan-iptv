@@ -17,7 +17,7 @@ Canlı TV, Filmler (VOD) ve Diziler için tek bir yerde 50/60 FPS akıcılığı
   - **`max_connections = 1` Dostu:** Tek FFmpeg HTTP bağlantısıyla hem görüntü/ses hem süre/kodek/ses izi bilgisi okunur; sessiz akışlarda otomatik video-only yedeği, canlı TV kopmalarında `.ts -> .m3u8` geçişi ve otomatik yeniden bağlanma bulunur.
 - **Canlı TV, Filmler ve Diziler:**
   - **Canlı TV:** 3 panelli akıllı arayüz, Türkçe karakter duyarlı anlık arama (`çukur`/`cukur`, `İSTANBUL`/`istanbul`), kalite rozetleri (`4K`, `QHD`, `FHD`, `HD`, `HEVC`), Base64 çözümlü anlık **EPG Yayın Akışı**, arşiv (`Catch-up`) oynatma, tam ekranda hızlı kanal listesi (`C`) ve son kanala tek tuşla dönüş (`Backspace`).
-  - **Filmler (VOD) & Diziler:** 80.000+ içerikte sıfır-klonlamalı 60 FPS sanal poster ızgarası, sıralama (Son Eklenenler, A-Z, IMDB Puanı, Yıl), özet/oyuncu/yönetmen detay penceresi, YouTube fragman butonu, sezon sekmeleri, bölüm bazlı `✓ İZLENDİ` işareti ve **Sonraki Bölüme Geç** düğmesi.
+  - **Filmler (VOD) & Diziler:** 80.000+ içerikte sıfır-klonlamalı, pencere daraltıldığında kartları asla yarıda kesmeyen piksel hassasiyetli 60 FPS sanal poster ızgarası (`src/ui/layout.rs`), sıralama (Son Eklenenler, A-Z, IMDB Puanı, Yıl), özet/oyuncu/yönetmen detay penceresi, YouTube fragman butonu, sezon sekmeleri, bölüm bazlı `✓ İZLENDİ` işareti ve **Sonraki Bölüme Geç** düğmesi.
   - **İzlemeye Devam Et & Mini Oynatıcı (PiP):** Film/dizilerde izleme konumu her 5 saniyede bir ve duraklatma/kapatma anında otomatik kaydedilir. Başka sekmelerde gezinirken video sağ alt köşede **Mini Oynatıcı** olarak çalmaya devam eder.
   - **Harici Oynatıcı Desteği:** Tek tıkla `mpv`, `vlc` veya `ffplay` üzerinde kalınan saniyeden devam ettirilebilir.
 
@@ -67,7 +67,7 @@ git clone https://github.com/Serbaycam/kovan-iptv.git
 cd kovan-iptv
 ./baslat.sh
 ```
-`./baslat.sh`, derlenmiş `kovan-iptv` ikili dosyası yoksa otomatik olarak `cargo build --release` çalıştırıp başlatır; zaten derlenmişse anında açar.
+`./baslat.sh`, derlenmiş `kovan-iptv` ikili dosyası yoksa otomatik olarak `cargo build --release` çalıştırıp başlatır; `target/release/kovan-iptv` daha yeniyse `kovan-iptv` dosyasını otomatik günceller ve anında açar.
 
 ### 2. Uygulama Menüsüne Ekleme (KDE / GNOME / XFCE)
 ```bash
@@ -99,7 +99,7 @@ cargo clippy --all-targets -- -D warnings
 | --- | --- |
 | `Boşluk` | Oynat / Duraklat |
 | `F` / `F11` / Çift Tık | Tam Ekran Aç / Kapat |
-| `Esc` | Tam Ekrandan Çık / Detay Penceresini Kapat |
+| `Esc` | Katmanlı çıkış: Arama odağını bırak → Ses/Kalite veya Kanal çekmecesini kapat → Detay modalını kapat → Tam ekrandan çık → Tam sahne oynatıcıdan listeye dön |
 | `←` / `→` | Film ve Dizide `-10s` / `+10s` sar |
 | `Shift + ←` / `→` | Film ve Dizide `-60s` / `+60s` sar |
 | `↑` / `↓` | Ses Artır / Azalt (`%0 - %150`) |

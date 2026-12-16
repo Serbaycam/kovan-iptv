@@ -17,11 +17,14 @@ Bu dosya, bu kod tabanında çalışacak gelecekteki geliştiriciler ve yapay ze
    - `NV12` karelerini CPU'da `RGBA`'ya çevirme veya `egui::ColorImage` kopyalama; doğrudan `GlVideoRenderer` (`GL_R8` + `GL_RG8` BT.709 shader, `UNPACK_ALIGNMENT = 1`) ile çiz.
    - `BufferPool` bellek geri dönüşümünü ve `FrameQueue` -> `A/V Presenter` ayrımını koru.
 5. **Arayüzde Kare Başına Katalog Klonlama Yasaktır (`src/app.rs`):**
-   - Gerçek sağlayıcılarda 80.000+ içerik bulunur. `eframe::App::update` içinde `live_streams`, `vod_streams` veya `series_items` vektörlerini asla klonlama veya sıralama; yalnızca `FilterCacheKey` değiştiğinde güncellenen `Vec<usize>` indeks önbelleklerini kullan.
+   - Gerçek sağlayıcılarda 80.000+ içerik bulunur. `eframe::App::update` içinde `live_streams`, `vod_streams` veya `series_items` vektörlerini asla klonlama veya sıralama; yalnızca `FilterCacheKey` değiştiğinde güncellenen `Vec<usize>` indeks önbelleklerini (`cached_live_indices`, `cached_vod_indices`, `cached_series_indices`, `cached_home_vod_indices`, `cached_home_series_indices`) kullan.
 6. **C-FFI / CMake Bağımlılığı Ekleme (`Cargo.toml`):**
    - Yuvarlanan Linux dağıtımlarıyla tam uyumluluk için `openssl-sys`, `ffmpeg-sys-next` veya `cmake` gerektiren crate'ler ekleme. Saf Rust TLS (`rustls` + `ring`) ve `rusqlite` (`bundled`) çizgisini koru.
 7. **Gizlilik ve Güvenlik:**
    - Gerçek Xtream sunucu adresi, kullanıcı adı, şifre veya `.db` dosyalarını asla repoya ekleme. Canlı sunucu testleri yalnızca `tests/live_verify_env.rs` gibi ortam değişkeni tabanlı `#[ignore]` testlerde yapılmalıdır.
+8. **Piksel Hassasiyetli Kart Izgarası ve UTF-8 Metin Güvenliği (`src/ui/layout.rs`, `src/app.rs`):**
+   - İçerik kartı ızgaralarında asla `egui::Frame` iç genişliğine göre manuel sütun hesabı veya `ui.horizontal_wrapped` kullanma; daima `src/ui/layout.rs` içindeki `show_virtual_card_grid` / `show_static_card_grid` + `compute_card_grid_metrics` + `StrokeKind::Inside` çizicilerini kullan (`tests/ui_e2e_matrix_test.rs` tüm pencere genişliklerinde `0.0 px` kart kırpılmasını doğrular).
+   - Dinamik veya Xtream kaynaklı dizgelerde ham bayt dilimleme (`&s[..4]`) yasaktır; daima `extract_year`, `chars()` veya `theme::layout_single_line_truncated` kullan.
 
 ## Zorunlu Doğrulama Komutları (Her Değişiklikten Sonra)
 

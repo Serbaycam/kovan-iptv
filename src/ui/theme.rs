@@ -133,6 +133,11 @@ pub fn quality_badge_color(badge_str: &str) -> (Color32, Color32) {
 
 /// Paints a sleek monogram fallback card when a channel logo or poster has no image.
 pub fn paint_monogram(ui: &mut egui::Ui, rect: egui::Rect, title: &str, rounding: f32) {
+    paint_monogram_at(ui.painter(), rect, title, rounding);
+}
+
+/// Paints a sleek monogram fallback card using an explicit (clipped) painter.
+pub fn paint_monogram_at(painter: &egui::Painter, rect: egui::Rect, title: &str, rounding: f32) {
     let mut hash: u32 = 2166136261;
     for b in title.bytes() {
         hash ^= b as u32;
@@ -148,7 +153,6 @@ pub fn paint_monogram(ui: &mut egui::Ui, rect: egui::Rect, title: &str, rounding
     ];
     let bg = palette[(hash as usize) % palette.len()];
 
-    let painter = ui.painter();
     painter.rect_filled(rect, CornerRadius::same(rounding as u8), bg);
     painter.rect_stroke(
         rect,
@@ -179,11 +183,41 @@ pub fn paint_monogram(ui: &mut egui::Ui, rect: egui::Rect, title: &str, rounding
     );
 }
 
+/// Lays out single-line text elided with `'…'` to fit strictly within `max_width`.
+/// Returns `(galley, was_truncated)`.
+pub fn layout_single_line_truncated(
+    painter: &egui::Painter,
+    text: &str,
+    font_id: egui::FontId,
+    color: Color32,
+    max_width: f32,
+) -> (Arc<egui::Galley>, bool) {
+    let clamped_w = max_width.max(1.0);
+    let full_w = painter
+        .layout_no_wrap(text.to_string(), font_id.clone(), color)
+        .size()
+        .x;
+    let was_truncated = full_w > clamped_w + 0.5;
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_string(), font_id, color);
+    job.wrap = egui::text::TextWrapping {
+        max_width: clamped_w,
+        max_rows: 1,
+        break_anywhere: false,
+        overflow_character: Some('…'),
+    };
+    let galley = painter.layout_job(job);
+    (galley, was_truncated)
+}
+
 /// Draws a thin modern progress bar (used on Continue Watching cards & EPG).
 pub fn paint_progress_bar(ui: &mut egui::Ui, width: f32, height: f32, ratio: f32, fill: Color32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, height), egui::Sense::hover());
-    let painter = ui.painter();
-    let r = (height * 0.5).clamp(2.0, 6.0) as u8;
+    paint_progress_bar_at(ui.painter(), rect, ratio, fill);
+}
+
+/// Paints a thin modern progress bar inside an explicit rect using an explicit painter.
+pub fn paint_progress_bar_at(painter: &egui::Painter, rect: egui::Rect, ratio: f32, fill: Color32) {
+    let r = (rect.height() * 0.5).clamp(2.0, 6.0) as u8;
     painter.rect_filled(
         rect,
         CornerRadius::same(r),

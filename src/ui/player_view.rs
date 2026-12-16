@@ -174,7 +174,17 @@ pub fn show_video_viewport(
         ui.allocate_new_ui(
             egui::UiBuilder::new().max_rect(top_bar_rect.shrink2(Vec2::new(12.0, 8.0))),
             |ui| {
+                let compact = rect.width() < 640.0;
                 ui.horizontal_centered(|ui| {
+                    if !is_embedded_preview
+                        && !is_fullscreen
+                        && ui
+                            .button(if compact { "←" } else { "← Listeye Dön" })
+                            .on_hover_text("Listeye Dön (Esc)")
+                            .clicked()
+                    {
+                        action = PlayerAction::ToggleMiniPlayer;
+                    }
                     if is_live {
                         theme::badge(
                             ui,
@@ -183,20 +193,29 @@ pub fn show_video_viewport(
                             Color32::WHITE,
                         );
                     }
-                    ui.label(
-                        RichText::new(&req.title)
-                            .strong()
-                            .size(15.0)
-                            .color(Color32::WHITE),
+                    let right_controls_reserve = if compact { 210.0 } else { 360.0 };
+                    let title_max_w = (ui.available_width() - right_controls_reserve).max(60.0);
+                    ui.add_sized(
+                        Vec2::new(title_max_w.min(280.0), 22.0),
+                        egui::Label::new(
+                            RichText::new(&req.title)
+                                .strong()
+                                .size(if compact { 13.5 } else { 15.0 })
+                                .color(Color32::WHITE),
+                        )
+                        .truncate(),
                     );
-                    if !req.subtitle.is_empty() {
-                        ui.label(
-                            RichText::new(format!("• {}", req.subtitle))
-                                .size(13.0)
-                                .color(theme::TEXT_SECONDARY),
+                    if !compact && !req.subtitle.is_empty() && ui.available_width() > 380.0 {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(format!("• {}", req.subtitle))
+                                    .size(13.0)
+                                    .color(theme::TEXT_SECONDARY),
+                            )
+                            .truncate(),
                         );
                     }
-                    if !snap.video_info.is_empty() {
+                    if !compact && !snap.video_info.is_empty() && ui.available_width() > 420.0 {
                         theme::badge(
                             ui,
                             &snap.video_info,
@@ -204,7 +223,7 @@ pub fn show_video_viewport(
                             theme::ACCENT_CYAN,
                         );
                     }
-                    if !snap.decoder_info.is_empty() {
+                    if !compact && !snap.decoder_info.is_empty() && ui.available_width() > 460.0 {
                         let is_gpu = snap.decoder_info.starts_with("GPU");
                         theme::badge(
                             ui,
@@ -235,6 +254,7 @@ pub fn show_video_viewport(
                         }
                         if !is_embedded_preview
                             && !is_fullscreen
+                            && !compact
                             && ui
                                 .button("🗕 Küçült")
                                 .on_hover_text("Mini Oynatıcıya Al")
@@ -243,7 +263,7 @@ pub fn show_video_viewport(
                             action = PlayerAction::ToggleMiniPlayer;
                         }
                         if ui
-                            .button("↗ Harici")
+                            .button(if compact { "↗" } else { "↗ Harici" })
                             .on_hover_text("Harici Oynatıcıda Aç (MPV / VLC / FFplay)")
                             .clicked()
                         {
@@ -257,7 +277,11 @@ pub fn show_video_viewport(
                             action = PlayerAction::CycleAspect;
                         }
                         if ui
-                            .selectable_label(ui_state.show_track_menu, "⚙ Kalite / Ses")
+                            .selectable_label(
+                                ui_state.show_track_menu,
+                                if compact { "⚙" } else { "⚙ Kalite / Ses" },
+                            )
+                            .on_hover_text("Görüntü Kalitesi ve Ses İzleri")
                             .clicked()
                         {
                             ui_state.show_track_menu = !ui_state.show_track_menu;
@@ -598,9 +622,14 @@ pub fn show_mini_player(
     };
 
     let screen = ctx.screen_rect();
-    let w = 340.0;
+    let w = (screen.width() - 48.0).clamp(220.0, 340.0);
     let h = 230.0;
-    let pos = Pos2::new(screen.max.x - w - 18.0, screen.max.y - h - 18.0);
+    let outer_w = w + 15.0; // inner_margin(6)*2 + stroke(1.5)*2
+    let outer_h = h + 15.0;
+    let pos = Pos2::new(
+        (screen.max.x - outer_w - 16.0).max(8.0),
+        (screen.max.y - outer_h - 16.0).max(8.0),
+    );
 
     egui::Area::new(egui::Id::new("kovan_mini_player"))
         .fixed_pos(pos)
@@ -709,7 +738,8 @@ fn draw_center_status_box(
     spinner: bool,
     sub: Option<&str>,
 ) {
-    let box_rect = Rect::from_center_size(video_rect.center(), Vec2::new(320.0, 86.0));
+    let box_w = (video_rect.width() - 20.0).clamp(160.0, 320.0);
+    let box_rect = Rect::from_center_size(video_rect.center(), Vec2::new(box_w, 86.0));
     let painter = ui.painter_at(video_rect);
     painter.rect_filled(
         box_rect,
@@ -748,7 +778,8 @@ fn draw_center_ended_box(
     is_live: bool,
 ) -> Option<PlayerAction> {
     let mut act = None;
-    let box_rect = Rect::from_center_size(video_rect.center(), Vec2::new(360.0, 128.0));
+    let box_w = (video_rect.width() - 20.0).clamp(180.0, 360.0);
+    let box_rect = Rect::from_center_size(video_rect.center(), Vec2::new(box_w, 128.0));
     let painter = ui.painter_at(video_rect);
     painter.rect_filled(
         box_rect,
@@ -808,7 +839,8 @@ fn draw_center_ended_box(
 
 fn draw_center_error_box(ui: &mut egui::Ui, video_rect: Rect, err: &str) -> Option<PlayerAction> {
     let mut act = None;
-    let box_rect = Rect::from_center_size(video_rect.center(), Vec2::new(420.0, 145.0));
+    let box_w = (video_rect.width() - 20.0).clamp(180.0, 420.0);
+    let box_rect = Rect::from_center_size(video_rect.center(), Vec2::new(box_w, 145.0));
     let painter = ui.painter_at(video_rect);
     painter.rect_filled(
         box_rect,

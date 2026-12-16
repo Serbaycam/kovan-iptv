@@ -66,11 +66,22 @@ flowchart TD
 | [`src/db.rs`](../src/db.rs) | WAL modunda çalışan thread-safe SQLite deposu; çoklu hesap, toplu katalog kaydı, 92% izlenme eşiğiyle devam/geçmiş takibi, favoriler, arama geçmişi ve ayar göçleri. | `Database`, `replace_catalog`, `replace_series_only`, `load_catalog`, `upsert_watch_history`, `list_continue_watching`, `episode_progress_map`, `toggle_favorite`, `load_settings` |
 | [`src/player.rs`](../src/player.rs) | Tek-bağlantılı FFmpeg + CPAL oynatıcı motoru, GPU çözücü zinciri (`NVDEC -> VAAPI -> CPU`), `BufferPool`, 2 iş parçacıklı `FrameQueue` + `A/V Presenter`, mikrosaniye ses saati ve harici oynatıcı başlatıcısı. | `MediaPlayer`, `PlayRequest`, `PlayerSnapshot`, `detect_vaapi_render_node`, `has_nvidia_gpu`, `run_playback_supervisor`, `run_single_ffmpeg_session`, `run_av_presenter`, `launch_external_player` |
 | [`src/ui/gl_video.rs`](../src/ui/gl_video.rs) | `eframe::egui_glow::CallbackFn` üzerinden doğrudan OpenGL'e BT.709 `NV12 -> RGB` çizimi yapan GPU shader bileşeni. | `GlVideoRenderer`, `paint`, `create_paint_callback`, `destroy` |
-| [`src/ui/player_view.rs`](../src/ui/player_view.rs) | Otomatik gizlenen OSD kontrolleri, VOD sarma çubuğu, kalite/ses izi menüsü, canlı TV tam ekran hızlı kanal çekmecesi, bölüm sonu "Sonraki Bölüm" ekranı ve sağ-alt Mini Oynatıcı (PiP). | `PlayerUiState`, `PlayerAction`, `show_video_viewport`, `show_mini_player` |
+| [`src/ui/layout.rs`](../src/ui/layout.rs) | Piksel hassasiyetli, yarıda kart kesmeyen responsive ızgara matematiği, kırpılmış (`ui.painter_at` + `StrokeKind::Inside`) sabit boyutlu kart çizicileri ve `ScrollArea::show_viewport` sanal ızgarası. | `CardGridMetrics`, `compute_card_grid_metrics`, `poster_card_height`, `draw_poster_card_at`, `draw_continue_card_at`, `draw_compact_channel_card_at`, `show_virtual_card_grid`, `show_static_card_grid` |
+| [`src/ui/player_view.rs`](../src/ui/player_view.rs) | Otomatik gizlenen ve dar gömülü pencerelere uyum sağlayan OSD kontrolleri, tam sahnede `← Listeye Dön` düğmesi, VOD sarma çubuğu, kalite/ses izi menüsü, canlı TV tam ekran hızlı kanal çekmecesi, bölüm sonu "Sonraki Bölüm" ekranı ve sağ-alt Mini Oynatıcı (PiP). | `PlayerUiState`, `PlayerAction`, `show_video_viewport`, `show_mini_player` |
 | [`src/ui/login.rs`](../src/ui/login.rs) | Xtream Codes giriş ekranı, M3U linkinden otomatik doldurma kutusu, kayıtlı hesaplar listesi ve ilk eşitleme ilerleme çubuğu. | `LoginFormState`, `LoginAction`, `show_login_screen` |
-| [`src/ui/theme.rs`](../src/ui/theme.rs) | Koyu sinema renk paleti, sistem Noto Sans Türkçe yazı tipi yükleyicisi ve ortak UI bileşenleri (rozetler, monogram afiş, ilerleme çubuğu). | `configure_fonts_and_theme`, `badge`, `quality_badge_color`, `paint_monogram`, `paint_progress_bar` |
+| [`src/ui/theme.rs`](../src/ui/theme.rs) | Koyu sinema renk paleti, sistem Noto Sans Türkçe yazı tipi yükleyicisi ve kırpılmış ressam + piksel hassasiyetli elipsis yardımcıları. | `configure_fonts_and_theme`, `badge`, `quality_badge_color`, `paint_monogram`, `paint_monogram_at`, `paint_progress_bar`, `paint_progress_bar_at`, `layout_single_line_truncated` |
 | [`src/image_cache.rs`](../src/image_cache.rs) | Eşzamanlılığı 6 ile sınırlı (`Semaphore`) asenkron afiş/logo indirici, SHA-256 disk önbelleği, arka plan yeniden boyutlandırma ve 360 dokuluk GPU LRU önbelleği. | `ImageCache`, `ImageKind`, `get_or_request`, `poll` |
-| [`src/app.rs`](../src/app.rs) | Ana `eframe::App` durum makinesi; 7 sekme, sıfır-klonlamalı `FilterCacheKey` + `Vec<usize>` indeks görünümleri, 5 saniyelik otomatik geçmiş kaydı ve tüm klavye kısayolları. | `KovanApp`, `NavTab`, `SortOrder`, `FilterCacheKey`, `refresh_live_indices`, `refresh_vod_indices`, `refresh_series_indices` |
+| [`src/app.rs`](../src/app.rs) | Ana `eframe::App` durum makinesi; 7 sekme, sıfır-klonlamalı `FilterCacheKey` + `Vec<usize>` indeks görünümleri (`cached_home_*` dahil), `auto_resume` destekli detay modalları, 5 saniyelik otomatik geçmiş kaydı, katmanlı `Escape` ve headless test kurucusu. | `KovanApp`, `new_with_data_dir`, `update_ui`, `NavTab`, `SortOrder`, `FilterCacheKey`, `refresh_home_indices`, `refresh_live_indices`, `refresh_vod_indices`, `refresh_series_indices`, `last_rendered_card_bounds` |
+
+### 2.1 Android Modül Haritası (`android/`)
+
+| Dosya | Sorumluluk |
+| --- | --- |
+| [`android/app/src/main/java/tr/kovan/iptv/data/api/XtreamClient.kt`](../android/app/src/main/java/tr/kovan/iptv/data/api/XtreamClient.kt) | 24 MB+ VOD JSON listelerini tek seferde heap'e yüklemeden nesne-nesne okuyan akışlı (`streamObjectElements`) Xtream istemcisi; çakışan `release_date`/`releaseDate` alanlarını güvenli çözer. |
+| [`android/app/src/main/java/tr/kovan/iptv/data/db/KovanDatabase.kt`](../android/app/src/main/java/tr/kovan/iptv/data/db/KovanDatabase.kt) | WAL modlu SQLite deposu, derlenmiş `SQLiteStatement` toplu yazımı, %92 tamamlanma eşiği ve indeksli sorgular. |
+| [`android/app/src/main/java/tr/kovan/iptv/player/PlayerActivity.kt`](../android/app/src/main/java/tr/kovan/iptv/player/PlayerActivity.kt) | Media3 ExoPlayer + donanım `MediaCodec` video + Jellyfin `media3-ffmpeg-decoder` (`libffmpegJNI.so` DTS/DTS-HD/AC3/EAC3 ses) + parlaklık/ses/±10s dokunmatik hareketler ve Android PiP. |
+| [`android/app/src/main/java/tr/kovan/iptv/ui/viewmodel/KovanViewModel.kt`](../android/app/src/main/java/tr/kovan/iptv/ui/viewmodel/KovanViewModel.kt) | Tüm katalog filtreleme, eşitleme, EPG, favori, izleme geçmişi ve çoklu hesap durum yönetimi (`StateFlow`). |
+| [`android/app/src/main/java/tr/kovan/iptv/ui/screens/`](../android/app/src/main/java/tr/kovan/iptv/ui/screens/HomeScreen.kt) | Dark Cinema Jetpack Compose Material 3 ekranları (`LoginScreen`, `HomeScreen`, `LiveTvScreen`, `MoviesSeriesScreens`, `LibraryScreen`). |
 
 ---
 
@@ -124,7 +135,24 @@ Bu sonuca ulaşmak için yapılan 6 kritik optimizasyon:
 
 ### 3.5 80.000+ İçerikte 60 FPS Arayüz
 - İlk sürümde `render_movies_view` ve `render_live_tv_view` her karede `Vec<VodStream>`/`Vec<LiveStream>` kopyalayıp sıralıyordu (73.553 filmde kare başına ~440.000 String tahsisi).
-- Yeni tasarımda `FilterCacheKey` + `cached_live_indices / cached_vod_indices / cached_series_indices: Vec<usize>` yalnızca kategori, arama metni, sıralama, favori veya katalog sürümü değiştiğinde yeniden hesaplanır; diğer tüm karelerde **0 kopya, 0 sıralama, ~0 ms** maliyetle sanal ızgara (`ScrollArea::show_rows`) çizilir.
+- Yeni tasarımda `FilterCacheKey` + `cached_live_indices / cached_vod_indices / cached_series_indices` ve `Ana Sayfa` en yeni içerikleri için `cached_home_vod_indices / cached_home_series_indices: Vec<usize>` yalnızca kategori, arama metni, sıralama, favori, yetişkin filtresi veya katalog sürümü değiştiğinde yeniden hesaplanır; diğer tüm karelerde **0 kopya, 0 sıralama, ~0 ms** maliyetle `ScrollArea::show_viewport` tabanlı sanal ızgara çizilir.
+
+### 3.6 Piksel Hassasiyetli Kart Izgarası, Pencere Boyutlandırma ve UTF-8 Güvenliği (`src/ui/layout.rs`)
+- **Problem 1 (Kartların Yarıda Kesilmesi):**
+  1. `Filmler` ve `Diziler` ekranlarında sütun sayısı (`cols`), `ScrollArea::vertical()` **dışında** ve `156.0 px` iç genişlik üzerinden hesaplanıyordu. Oysa `egui::Frame::inner_margin(6)` (`+12 px`) + `stroke(1.0)` (`+2 px`) nedeniyle her kartın gerçek dış genişliği `170.0 px` idi ve kaydırma çubuğu payı da düşülmemişti. Pencere daraltılırken sağdaki kart **~%50 oranında kesildikten sonra** sütun sayısı düşüyordu.
+  2. `Ana Sayfa` yatay şeritleri (`ScrollArea::horizontal`) sağ kenardaki kartı ortadan kesiyordu; `Ana Sayfa Genel Arama`daki `ui.horizontal_wrapped` ise `egui::Frame` bileşik widget'larının genişliğini önceden bilmediği için satır sonu kartını taşırıp kesiyordu.
+- **Çözüm (`src/ui/layout.rs`):**
+  - `show_virtual_card_grid`, `ScrollArea::vertical().show_viewport(...)` kullanarak sütun sayısını kaydırma çubuğu düşüldükten sonraki gerçek iç genişlikten (`ui.max_rect().width() - SCROLLBAR_SAFE_GUTTER`) hesaplar.
+  - `compute_card_grid_metrics`, `N * W + (N - 1) * gap + 0.5` eşiğinin altına inildiği pikselde sütun sayısını anında `N → N - 1` düşürür (kart asla yarıda kesilmez; tam kart başlangıcından kesilir).
+  - Tüm kart çizicileri (`draw_poster_card_at`, `draw_continue_card_at`, `draw_compact_channel_card_at`) `egui::Frame` dış genişlemesi olmadan doğrudan `Rect` üzerine `StrokeKind::Inside` ve kırpılmış `ui.painter_at(card_rect)` ile çizer; `Ana Sayfa` ve `Genel Arama` da `show_static_card_grid` kullanır.
+- **Problem 2 (UTF-8 Bayt Dilimleme Çökmesi ve UI Taşmaları):**
+  - Dizilerde `&release_date[..4]` dilimlemesi, `"Yakında"` veya `"202İ"` gibi çok baytlı Türkçe metinlerde bayt sınırı hatasıyla uygulamayı çökertiyordu → tüm yıl gösterimleri karakter güvenli `extract_year(...)`, tüm tek satır kırpmalar ise `theme::layout_single_line_truncated(...)` ile değiştirildi.
+  - Canlı TV EPG panelindeki `+26 px` dış marjin taşması, uzun kanal adlarının `★` yıldızını ezmesi, `auto_resume` ayarının modallarda uygulanmaması, gömülü oynatıcı OSD taşmaları ve katmanlı `Escape` önceliği giderildi.
+
+### 3.7 Yerel Android İstemcisi Mimarisi (`android/`)
+- Linux masaüstü kodundan tamamen bağımsız olarak `android/` klasöründe 64-bit (`arm64-v8a`) yerel **Kotlin + Jetpack Compose (Material 3) + AndroidX Media3 ExoPlayer** istemcisi geliştirildi.
+- **Sıfır-OOM Akışlı JSON:** `XtreamClient.kt` içindeki `streamObjectElements`, 73.553 filmlik `24 MB+` JSON akışını tek seferde belleğe almadan nesne bazlı okuyup `KovanDatabase.kt`'ye derlenmiş `SQLiteStatement` ile yazar.
+- **Donanım Video + FFmpeg Ses:** Android `MediaCodec` donanım video çözücüsü ile birlikte `org.jellyfin.media3:media3-ffmpeg-decoder` (`libffmpegJNI.so`, `EXTENSION_RENDERER_MODE_ON`) paketlenir; böylece MKV film ve dizilerdeki **DTS, DTS-HD MA, AC3, EAC3** ses izleri Android cihazlarda sessiz kalmadan oynatılır.
 
 ---
 
@@ -153,8 +181,10 @@ Veritabanı `~/.local/share/kovan-iptv/iptv.db` konumunda `journal_mode = WAL`, 
 | [`tests/xtream_quirks_test.rs`](../tests/xtream_quirks_test.rs) | Türkçe arama katlama, M3U URL ayrıştırma, kalite rozetleri (`4K`/`QHD`/`FHD`), Base64 EPG, bozuk PHP JSON ve gerçek XUI.ONE yinelenen `release_date`/`releaseDate` senaryoları. | `cargo test` |
 | [`tests/db_persistence_test.rs`](../tests/db_persistence_test.rs) | Çoklu hesap otomatik oturum, 5.500 öğelik toplu yazma/okuma hızı, %92 tamamlanma eşiği, favoriler ve ayar kalıcılığı. | `cargo test` |
 | [`tests/ui_headless_smoke_test.rs`](../tests/ui_headless_smoke_test.rs) | Gerçek `egui::Context::run` ile giriş ekranı, video viewport (Playing/Ended/Error), tam ekran kanal çekmecesi ve Mini Oynatıcı'nın sıfır panikle çizildiğini doğrular. | `cargo test` |
+| [`tests/ui_e2e_matrix_test.rs`](../tests/ui_e2e_matrix_test.rs) | `KovanApp::update_ui` üzerinde uçtan uca UI matrisi: `60–3840 px` aralığında 7.561 genişlikte kart sınırı testi, `500–2400 px` aralığında 808 gerçek `egui` karesinde `0.0 px` kart kırpılma garantisi, tüm 7 sekme/4 sıralama/Türkçe UTF-8 (`"Yakında"`, `"202İ"`), VOD/Dizi modalları, `auto_resume`, katmanlı `Escape` ve SQLite yeniden yükleme. | `cargo test` |
 | [`tests/e2e_mock_xtream_player_test.rs`](../tests/e2e_mock_xtream_player_test.rs) | Yerel HTTP Mock Xtream sunucusu + FFmpeg ile üretilmiş gerçek `.ts`, `.mp4` ve sessiz `.mp4` dosyalarıyla uçtan uca giriş, eşitleme, otomatik oturum, `NV12` kare çözme, sarma ve sessiz-akış yedeğini test eder. | `cargo test` |
 | [`tests/live_verify_env.rs`](../tests/live_verify_env.rs) | İsteğe bağlı (`#[ignore]`) gerçek sunucu doğrulaması. Kimlik bilgisi repoda **asla** tutulmaz; yalnızca `KOVAN_LIVE_URL`, `KOVAN_LIVE_USER`, `KOVAN_LIVE_PASS` ortam değişkenleriyle çalıştırılır. | `KOVAN_LIVE_URL=... cargo test --test live_verify_env -- --ignored --nocapture` |
+| [`android/app/src/test/java/tr/kovan/iptv/XtreamParserTest.kt`](../android/app/src/test/java/tr/kovan/iptv/XtreamParserTest.kt) | Android tarafı Türkçe arama normalleştirme, M3U ayrıştırma, kalite rozetleri, Base64 EPG, XUI.ONE çift `release_date`/`releaseDate` ve dizi/bölüm JSON birim testleri. | `cd android && gradle testDebugUnitTest` |
 
 ---
 
