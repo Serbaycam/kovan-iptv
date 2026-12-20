@@ -153,6 +153,7 @@ Bu sonuca ulaşmak için yapılan 6 kritik optimizasyon:
 - Linux masaüstü kodundan tamamen bağımsız olarak `android/` klasöründe 64-bit (`arm64-v8a`) yerel **Kotlin + Jetpack Compose (Material 3) + AndroidX Media3 ExoPlayer** istemcisi geliştirildi.
 - **Sıfır-OOM Akışlı JSON:** `XtreamClient.kt` içindeki `streamObjectElements`, 73.553 filmlik `24 MB+` JSON akışını tek seferde belleğe almadan nesne bazlı okuyup `KovanDatabase.kt`'ye derlenmiş `SQLiteStatement` ile yazar.
 - **Donanım Video + FFmpeg Ses:** Android `MediaCodec` donanım video çözücüsü ile birlikte `org.jellyfin.media3:media3-ffmpeg-decoder` (`libffmpegJNI.so`, `EXTENSION_RENDERER_MODE_ON`) paketlenir; böylece MKV film ve dizilerdeki **DTS, DTS-HD MA, AC3, EAC3** ses izleri Android cihazlarda sessiz kalmadan oynatılır.
+- **Dikey & Yatay Adaptif UX (`v1.1.0`):** `CommonComponents.kt` içindeki aramalı ve öğe sayılı dikey `CategoryListPanel` / `CategoryListSheet`, dikeyde tek el konforlu alt çekmece olarak, yatayda ise sol `NavigationRail` yanında sabit/gizlenebilir ikinci panel olarak açılır. Detay modalları yatayda 2 sütunlu (sol poster+eylemler / sağ özet veya sezon-bölüm listesi) düzene geçer ve `WindowInsets.safeDrawing` ile ekran kamera deliği korunur.
 
 ---
 

@@ -7,13 +7,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -51,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import tr.kovan.iptv.data.model.Account
 import tr.kovan.iptv.data.util.TextUtil
 import tr.kovan.iptv.ui.components.ThinProgressBar
+import tr.kovan.iptv.ui.components.rememberIsLandscape
 import tr.kovan.iptv.ui.theme.AccentCyan
 import tr.kovan.iptv.ui.theme.AccentRed
 import tr.kovan.iptv.ui.theme.BgRoot
@@ -74,6 +78,7 @@ fun LoginScreen(
     onDeleteSaved: (Long) -> Unit,
     onCancel: () -> Unit,
 ) {
+    val isLandscape = rememberIsLandscape()
     var profileName by remember { mutableStateOf("IPTV Hesabım") }
     var serverUrl by remember { mutableStateOf("") }
     var username by remember { mutableStateOf("") }
@@ -93,39 +98,21 @@ fun LoginScreen(
         unfocusedTextColor = TextPrimary,
     )
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(BgRoot)
-            .statusBarsPadding()
-            .verticalScroll(rememberScrollState())
-            .padding(20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Spacer(Modifier.height(16.dp))
-        Text("KOVAN IPTV", color = AccentCyan, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold)
-        Spacer(Modifier.height(4.dp))
-        Text(
-            "Xtream Codes ile Canlı TV, Filmler ve Diziler",
-            color = TextSecondary,
-            fontSize = 13.5.sp,
-        )
-        Spacer(Modifier.height(22.dp))
-
+    val loginFormCard: @Composable () -> Unit = {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(16.dp))
                 .background(BgSidebar)
                 .border(1.dp, BorderSubtle, RoundedCornerShape(16.dp))
-                .padding(18.dp),
+                .padding(16.dp),
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text("Xtream API Girişi", color = TextPrimary, fontSize = 18.sp, fontWeight = FontWeight.Bold)
+                Text("Xtream API Girişi", color = TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                 if (canCancel) {
                     TextButton(onClick = onCancel) {
                         Text("Geri Dön", color = AccentCyan)
@@ -138,16 +125,15 @@ fun LoginScreen(
                 fontSize = 12.sp,
                 lineHeight = 16.sp,
             )
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
 
-            // Expandable M3U auto-fill helper
             OutlinedButton(
                 onClick = { showM3uHelper = !showM3uHelper },
                 modifier = Modifier.fillMaxWidth(),
             ) {
                 Icon(Icons.Default.Link, null, tint = AccentCyan, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("M3U Linkinden Otomatik Doldur", color = AccentCyan)
+                Text("M3U Linkinden Otomatik Doldur", color = AccentCyan, fontSize = 13.sp)
             }
 
             if (showM3uHelper) {
@@ -181,7 +167,7 @@ fun LoginScreen(
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(10.dp))
             OutlinedTextField(
                 value = profileName,
                 onValueChange = { profileName = it },
@@ -191,7 +177,7 @@ fun LoginScreen(
                 colors = fieldColors,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = serverUrl,
                 onValueChange = { next ->
@@ -215,7 +201,7 @@ fun LoginScreen(
                 colors = fieldColors,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = username,
                 onValueChange = { username = it },
@@ -225,7 +211,7 @@ fun LoginScreen(
                 colors = fieldColors,
                 modifier = Modifier.fillMaxWidth(),
             )
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = password,
                 onValueChange = { password = it },
@@ -248,11 +234,11 @@ fun LoginScreen(
 
             val errToShow = localError ?: errorMessage
             if (!errToShow.isNullOrBlank()) {
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
                 Text(
                     text = "⚠ $errToShow",
                     color = Color(0xFFFECACA),
-                    fontSize = 13.sp,
+                    fontSize = 12.5.sp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
@@ -263,11 +249,11 @@ fun LoginScreen(
             }
 
             if (!localInfo.isNullOrBlank()) {
-                Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(8.dp))
                 Text(
                     text = "ℹ $localInfo",
                     color = TextPrimary,
-                    fontSize = 12.5.sp,
+                    fontSize = 12.sp,
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(8.dp))
@@ -277,12 +263,12 @@ fun LoginScreen(
                 )
             }
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(14.dp))
             if (isBusy) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(color = AccentCyan, modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
                     Spacer(Modifier.width(10.dp))
-                    Text(syncMessage.ifBlank { "Bağlanılıyor..." }, color = AccentCyan, fontSize = 13.5.sp)
+                    Text(syncMessage.ifBlank { "Bağlanılıyor..." }, color = AccentCyan, fontSize = 13.sp)
                 }
                 Spacer(Modifier.height(8.dp))
                 ThinProgressBar(ratio = syncFraction.coerceAtLeast(0.08f), modifier = Modifier.fillMaxWidth())
@@ -301,25 +287,26 @@ fun LoginScreen(
                     shape = RoundedCornerShape(12.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp),
+                        .height(46.dp),
                 ) {
-                    Text("Giriş Yap ve Hesabı Kaydet", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                    Text("Giriş Yap ve Hesabı Kaydet", fontWeight = FontWeight.Bold, fontSize = 14.5.sp)
                 }
             }
         }
+    }
 
+    val savedAccountsCard: @Composable () -> Unit = {
         if (savedAccounts.isNotEmpty() && !isBusy) {
-            Spacer(Modifier.height(18.dp))
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(RoundedCornerShape(16.dp))
                     .background(BgSidebar)
                     .border(1.dp, BorderSubtle, RoundedCornerShape(16.dp))
-                    .padding(16.dp),
+                    .padding(14.dp),
             ) {
-                Text("Kayıtlı Hesaplarım", color = TextPrimary, fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                Spacer(Modifier.height(10.dp))
+                Text("Kayıtlı Hesaplarım", color = TextPrimary, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(8.dp))
                 for (acc in savedAccounts) {
                     Row(
                         modifier = Modifier
@@ -327,26 +314,89 @@ fun LoginScreen(
                             .clip(RoundedCornerShape(10.dp))
                             .background(BgSurface)
                             .clickable { onSwitchSaved(acc.id) }
-                            .padding(12.dp),
+                            .padding(10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text(acc.name, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                            Text(acc.name, color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 13.5.sp)
                             val exp = acc.expDate?.let { TextUtil.formatUnixDate(it) } ?: "Sınırsız"
                             Text(
                                 "${acc.username} • Bitiş: $exp",
                                 color = TextSecondary,
-                                fontSize = 12.sp,
+                                fontSize = 11.5.sp,
                             )
                         }
-                        IconButton(onClick = { onDeleteSaved(acc.id) }) {
-                            Icon(Icons.Default.Delete, "Sil", tint = TextMuted)
+                        IconButton(onClick = { onDeleteSaved(acc.id) }, modifier = Modifier.size(34.dp)) {
+                            Icon(Icons.Default.Delete, "Sil", tint = TextMuted, modifier = Modifier.size(19.dp))
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
                 }
             }
         }
-        Spacer(Modifier.height(24.dp))
+    }
+
+    if (isLandscape) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(BgRoot)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .padding(horizontal = 18.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(0.42f)
+                    .fillMaxHeight()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.Center,
+            ) {
+                Text("KOVAN IPTV", color = AccentCyan, fontSize = 28.sp, fontWeight = FontWeight.ExtraBold)
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    "Xtream Codes ile Canlı TV, Filmler ve Diziler",
+                    color = TextSecondary,
+                    fontSize = 13.sp,
+                )
+                Spacer(Modifier.height(16.dp))
+                savedAccountsCard()
+            }
+
+            Column(
+                modifier = Modifier
+                    .weight(0.58f)
+                    .fillMaxHeight()
+                    .verticalScroll(rememberScrollState()),
+            ) {
+                loginFormCard()
+            }
+        }
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(BgRoot)
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .verticalScroll(rememberScrollState())
+                .padding(18.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Spacer(Modifier.height(12.dp))
+            Text("KOVAN IPTV", color = AccentCyan, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold)
+            Spacer(Modifier.height(4.dp))
+            Text(
+                "Xtream Codes ile Canlı TV, Filmler ve Diziler",
+                color = TextSecondary,
+                fontSize = 13.5.sp,
+            )
+            Spacer(Modifier.height(18.dp))
+            loginFormCard()
+            if (savedAccounts.isNotEmpty() && !isBusy) {
+                Spacer(Modifier.height(16.dp))
+                savedAccountsCard()
+            }
+            Spacer(Modifier.height(20.dp))
+        }
     }
 }

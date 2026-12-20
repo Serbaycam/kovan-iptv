@@ -485,6 +485,25 @@ class KovanDatabase(context: Context) : SQLiteOpenHelper(context, DB_NAME, null,
         return out
     }
 
+    fun loadCategoryCounts(accountId: Long, kind: ContentKind, hideAdult: Boolean): Map<String, Int> {
+        val table = when (kind) {
+            ContentKind.LIVE -> "live_streams"
+            ContentKind.VOD -> "vod_streams"
+            ContentKind.SERIES -> "series_items"
+        }
+        val adultFilter = if (hideAdult) " AND is_adult = 0" else ""
+        val out = HashMap<String, Int>()
+        readableDatabase.rawQuery(
+            "SELECT category_id, COUNT(*) FROM $table WHERE account_id = ?$adultFilter GROUP BY category_id",
+            arrayOf(accountId.toString()),
+        ).use { c ->
+            while (c.moveToNext()) {
+                out[c.getString(0)] = c.getInt(1)
+            }
+        }
+        return out
+    }
+
     fun queryLiveStreams(
         accountId: Long,
         categoryId: String,

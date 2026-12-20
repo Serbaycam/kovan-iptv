@@ -57,6 +57,7 @@ data class KovanUiState(
 
     // Live TV
     val liveCategories: List<Category> = emptyList(),
+    val liveCategoryCounts: Map<String, Int> = emptyMap(),
     val selectedLiveCat: String = "",
     val liveSearch: String = "",
     val liveChannels: List<LiveStream> = emptyList(),
@@ -66,6 +67,7 @@ data class KovanUiState(
 
     // Movies
     val vodCategories: List<Category> = emptyList(),
+    val vodCategoryCounts: Map<String, Int> = emptyMap(),
     val selectedVodCat: String = "",
     val vodSearch: String = "",
     val vodSort: SortOrder = SortOrder.RECENTLY_ADDED,
@@ -77,6 +79,7 @@ data class KovanUiState(
 
     // Series
     val seriesCategories: List<Category> = emptyList(),
+    val seriesCategoryCounts: Map<String, Int> = emptyMap(),
     val selectedSeriesCat: String = "",
     val seriesSearch: String = "",
     val seriesSort: SortOrder = SortOrder.RECENTLY_ADDED,
@@ -153,13 +156,16 @@ class KovanViewModel(app: Application) : AndroidViewModel(app) {
         val liveCats = db.loadCategories(account.id, ContentKind.LIVE)
         val vodCats = db.loadCategories(account.id, ContentKind.VOD)
         val seriesCats = db.loadCategories(account.id, ContentKind.SERIES)
+        val liveCatCounts = db.loadCategoryCounts(account.id, ContentKind.LIVE, settings.hideAdult)
+        val vodCatCounts = db.loadCategoryCounts(account.id, ContentKind.VOD, settings.hideAdult)
+        val seriesCatCounts = db.loadCategoryCounts(account.id, ContentKind.SERIES, settings.hideAdult)
         val favs = db.listFavorites(account.id)
         val cont = db.listContinueWatching(account.id, 20)
         val recLive = db.listWatchHistory(account.id, ContentKind.LIVE, 24)
         val allHist = db.listWatchHistory(account.id, null, 100)
-        val liveList = db.queryLiveStreams(account.id, "", "", settings.hideAdult, limit = 500)
-        val vodList = db.queryVodStreams(account.id, "", "", SortOrder.RECENTLY_ADDED, settings.hideAdult, limit = 240)
-        val serList = db.querySeriesItems(account.id, "", "", SortOrder.RECENTLY_ADDED, settings.hideAdult, limit = 240)
+        val liveList = db.queryLiveStreams(account.id, "", "", settings.hideAdult, limit = 600)
+        val vodList = db.queryVodStreams(account.id, "", "", SortOrder.RECENTLY_ADDED, settings.hideAdult, limit = 360)
+        val serList = db.querySeriesItems(account.id, "", "", SortOrder.RECENTLY_ADDED, settings.hideAdult, limit = 360)
 
         _state.update {
             it.copy(
@@ -168,8 +174,11 @@ class KovanViewModel(app: Application) : AndroidViewModel(app) {
                 showAddAccount = false,
                 counts = counts,
                 liveCategories = liveCats,
+                liveCategoryCounts = liveCatCounts,
                 vodCategories = vodCats,
+                vodCategoryCounts = vodCatCounts,
                 seriesCategories = seriesCats,
+                seriesCategoryCounts = seriesCatCounts,
                 selectedLiveCat = "",
                 selectedVodCat = "",
                 selectedSeriesCat = "",
@@ -680,10 +689,25 @@ class KovanViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun updateSettings(transform: (AppSettings) -> AppSettings) {
-        val updated = transform(_state.value.settings)
+        val prev = _state.value.settings
+        val updated = transform(prev)
         _state.update { it.copy(settings = updated) }
         viewModelScope.launch(Dispatchers.IO) {
             db.saveSettings(updated)
+            if (prev.hideAdult != updated.hideAdult) {
+                _state.value.activeAccount?.let { acc ->
+                    val liveCounts = db.loadCategoryCounts(acc.id, ContentKind.LIVE, updated.hideAdult)
+                    val vodCounts = db.loadCategoryCounts(acc.id, ContentKind.VOD, updated.hideAdult)
+                    val seriesCounts = db.loadCategoryCounts(acc.id, ContentKind.SERIES, updated.hideAdult)
+                    _state.update {
+                        it.copy(
+                            liveCategoryCounts = liveCounts,
+                            vodCategoryCounts = vodCounts,
+                            seriesCategoryCounts = seriesCounts,
+                        )
+                    }
+                }
+            }
             requeryLive()
             requeryVod()
             requerySeries()
